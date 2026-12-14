@@ -1,0 +1,27 @@
+{
+  "name": "Xiaomi Redmi Note 4X (Snapdragon)",
+  "codename": "xiaomi-mido",
+  "arch": "aarch64",
+  "pmos_device": "qcom-msm8953",
+  "status": "port",
+  "maintainer": "takahide26",
+  "works": [],
+  "missing": [
+    "display",
+    "touch",
+    "usb",
+    "battery",
+    "charging",
+    "wifi",
+    "gpu",
+    "sensors",
+    "bluetooth",
+    "modem",
+    "audio",
+    "camera",
+    "suspend",
+    "waydroid"
+  ],
+  "install": "emmc",
+  "notes": "Unofficial personal port. All hardware entries are unverified, not confirmed broken. Candidate generic Nura device qcom-msm8953 and mido DTB must be verified against selected pmaports revision. Installation method is provisional; no flash instructions or tested release yet."
+}
