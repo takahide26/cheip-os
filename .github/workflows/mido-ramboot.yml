@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y mkbootimg cpio gzip curl unzip device-tree-compiler
+        run: sudo apt-get update && sudo apt-get install -y python3 cpio gzip curl unzip device-tree-compiler
       - name: Retrieve verified alpha bundle
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,7 +59,33 @@ jobs:
         run: |
           mkdir out
           cat alpha/vmlinuz alpha/msm8953-xiaomi-mido.dtb > kernel-dtb
-          mkbootimg --header_version 0 --kernel kernel-dtb --ramdisk diagnostic.cpio.gz --pagesize 4096 --cmdline 'rdinit=/init console=tty0 loglevel=7 lk2nd.pass-simplefb lk2nd.pass-ramoops' -o out/mido-ramboot.img
+          python3 - <<'PY'
+          import struct, hashlib, pathlib, gzip
+          kernel = pathlib.Path("kernel-dtb").read_bytes()
+          ramdisk = pathlib.Path("diagnostic.cpio.gz").read_bytes()
+          assert gzip.decompress(ramdisk).startswith(b"070701")
+          page = 4096
+          cmd = b"rdinit=/init console=tty0 loglevel=7 lk2nd.pass-simplefb lk2nd.pass-ramoops"
+          ident = hashlib.sha1()
+          for data in (kernel, ramdisk, b""):
+              ident.update(data)
+              ident.update(struct.pack("<I", len(data)))
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot", cmd, ident.digest(), b"")
+          def padded(data):
+              return data + bytes((-len(data)) % page)
+          image = padded(header) + padded(kernel) + padded(ramdisk)
+          target = pathlib.Path("out/mido-ramboot.img")
+          target.write_bytes(image)
+          check = target.read_bytes()
+          magic, ks, ka, rs, ra, ss, sa, ta, ps, version, osver = struct.unpack_from("<8s10I", check)
+          assert magic == b"ANDROID!" and version == 0 and ps == page
+          assert ks == len(kernel) and rs == len(ramdisk) and ss == 0
+          offset = page + len(padded(kernel))
+          assert check[page:page+ks] == kernel
+          assert check[offset:offset+rs] == ramdisk
+          assert len(check) == offset + len(padded(ramdisk))
+          print("Android boot v0 layout verified:", len(check), "bytes")
+          PY
           test -s out/mido-ramboot.img
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
