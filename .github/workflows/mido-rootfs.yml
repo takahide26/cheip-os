@@ -5,6 +5,11 @@ on:
     paths:
       - '.github/workflows/mido-rootfs.yml'
   workflow_dispatch:
+    inputs:
+      ssh_public_key:
+        description: 'Your dedicated SSH public key (ssh-ed25519 ...), never private key'
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -40,6 +45,60 @@ jobs:
           pmbootstrap config device qcom-msm8953
           pmbootstrap config ui console
           pmbootstrap config
+      - name: Configure owner SSH key
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          OWNER_KEY: ${{ inputs.ssh_public_key }}
+        run: |
+          set -eu
+          mkdir -p "$HOME/.ssh"
+          [[ "$OWNER_KEY" == ssh-ed25519\ * ]]
+          [[ "$OWNER_KEY" != *
+        run: |
+          set -eu
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          pmbootstrap -y install --zap --password "$password"
+          test "$(git -C "$APORTS" rev-parse HEAD)" = e7cd2512e0039f544cfc2f2cec44ae22b2095fff
+          pmbootstrap export "$RUNNER_TEMP/mido-export"
+      - name: Inspect exported image metadata
+        run: |
+          ls -lhL "$RUNNER_TEMP/mido-export"
+          find -L "$RUNNER_TEMP/mido-export" -maxdepth 1 -type f -exec sha256sum {} +
+      - name: Diagnostic log
+        if: failure()
+        run: |
+          if [ -n "${WORK:-}" ] && [ -f "$WORK/log.txt" ]; then tail -n 100 "$WORK/log.txt"; fi
+      - name: Prepare downloadable test bundle
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          exportdir="$RUNNER_TEMP/mido-export"
+          out="$RUNNER_TEMP/mido-bundle"
+          mkdir -p "$out"
+          cp -L "$exportdir/lk2nd.img" "$exportdir/vmlinuz" "$exportdir/initramfs" "$out/"
+          find -L "$exportdir/dtbs" -name '*mido*.dtb' -exec cp -L {} "$out/" \;
+          test -s "$out/msm8953-xiaomi-mido.dtb"
+          root="$WORK/chroot_rootfs_qcom-msm8953"
+          sudo cmp "$HOME/.ssh/mido-owner.pub" "$root/home/mido/.ssh/authorized_keys"
+          sudo awk '/^P:linux-postmarketos-qcom-msm8953$|^P:lk2nd-msm8953$/{print;getline;print}' "$root/lib/apk/db/installed" > "$out/package-versions.txt"
+          test -s "$out/package-versions.txt"
+          sudo xz -T2 -3 -c "$exportdir/qcom-msm8953.img" > "$out/qcom-msm8953.img.xz"
+          (cd "$out"; sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: mido-linux-alpha-0.1-experimental
+          path: ${{ runner.temp }}/mido-bundle/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      # Public experimental artifact; no GitHub release or phone writes.
+\n'* ]]
+          printf '%s\n' "$OWNER_KEY" > "$HOME/.ssh/mido-owner.pub"
+          ssh-keygen -l -f "$HOME/.ssh/mido-owner.pub"
+          pmbootstrap config ssh_keys True
+          pmbootstrap config ssh_key_glob "$HOME/.ssh/mido-owner.pub"
       - name: Build console image on runner only
         run: |
           set -eu
