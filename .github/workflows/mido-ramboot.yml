@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y python3 cpio gzip curl unzip device-tree-compiler
+        run: sudo apt-get update && sudo apt-get install -y python3 cpio gzip curl unzip device-tree-compiler kmod xz-utils zstd
       - name: Retrieve verified alpha bundle
         env:
           GH_TOKEN: ${{ github.token }}
@@ -27,12 +27,104 @@ jobs:
         run: |
           set -eu
           mkdir -p ramroot/{dev,proc,sys}
+          mkdir -p ramroot/lib/modules
+          # Use modules from the exact same verified rootfs as the kernel.
+          xz -dc alpha/qcom-msm8953.img.xz > rootfs.raw
+          loop="$(sudo losetup --find --show --partscan --read-only rootfs.raw)"
+          mkdir -p rootmnt
+          trap 'sudo umount rootmnt 2>/dev/null || true; sudo losetup -d "$loop"' EXIT
+          sudo udevadm settle
+          sudo mount -o ro,noload "${loop}p2" rootmnt
+          moddir="$(find rootmnt/lib/modules/ rootmnt/usr/lib/modules/ -maxdepth 1 -type d -name '7.1.3-msm8953' -print -quit 2>/dev/null || true)"
+          test -n "$moddir"
+          mkdir -p ramroot/lib/modules/7.1.3-msm8953
+          # Copy module metadata and targeted driver families, then resolve dependencies from original tree.
+          stage="$PWD/module-source"
+          mkdir -p "$stage/lib/modules"
+          ln -s "$(realpath "$moddir")" "$stage/lib/modules/7.1.3-msm8953"
+          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
+            modprobe -d "$stage" -S 7.1.3-msm8953 --show-depends "$m" > deps.txt 2>/dev/null || true
+            while read -r action file rest; do
+              [ "$action" = insmod ] || continue
+              rel="${file#*/lib/modules/}"
+              install -D -m 644 "$file" "ramroot/lib/modules/$rel"
+            done < deps.txt
+          done
+          for file in "$moddir"/modules.builtin* "$moddir"/modules.order; do
+            [ ! -f "$file" ] || cp "$file" ramroot/lib/modules/7.1.3-msm8953/
+          done
+          find ramroot/lib/modules -type f -name '*.ko*' -print
+          test -n "$(find ramroot/lib/modules -type f -name '*.ko*' -print -quit)"
+          sudo chown -R "$(id -u):$(id -g)" ramroot/lib/modules
+          find ramroot/lib/modules -type l -delete
+          find ramroot/lib/modules -name '*.ko.zst' -exec zstd -d --rm {} \;
+          find ramroot/lib/modules -name '*.ko.xz' -exec xz -d {} \;
+          find ramroot/lib/modules -name '*.ko.gz' -exec gzip -d {} \;
+          depmod -b "$PWD/ramroot" 7.1.3-msm8953
+          sudo umount rootmnt
+          sudo losetup -d "$loop"
+          trap - EXIT
+          rm rootfs.raw
           cat > ramroot/init <<'EOF'
           #!/bin/busybox sh
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V2: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V3: init reached' > /dev/kmsg
+          export PATH=/bin
+          /bin/busybox --install -s /bin
+          log() { echo "<5>MIDO V3: $*" > /dev/kmsg; }
+          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
+            modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
+          done
+          mkdir -p /sys/kernel/config
+          mount -t configfs none /sys/kernel/config || log "configfs mount failed"
+          for f in /sys/class/usb_role/*/role /sys/class/udc/*/state /sys/class/graphics/fb*/name; do
+            [ -f "$f" ] && log "$f: $(cat "$f")"
+          done
+          gadget=/sys/kernel/config/usb_gadget/mido
+          if mkdir "$gadget"; then
+            (
+              set -e
+              cd "$gadget"
+              echo 0x0525 > idVendor
+              echo 0xa4a7 > idProduct
+              echo 0x02 > bDeviceClass
+              mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/acm.gs0
+              echo "Mido diagnostic" > strings/0x409/product
+              echo "Local diagnostic" > strings/0x409/manufacturer
+              echo "RAM-only ACM" > configs/c.1/strings/0x409/configuration
+              ln -s functions/acm.gs0 configs/c.1/
+              for i in $(seq 1 15); do
+                for u in /sys/class/udc/*; do
+                  [ -e "$u" ] || continue
+                  echo "${u##*/}" > UDC
+                  log "USB ACM bound to ${u##*/}"
+                  exit 0
+                done
+                sleep 1
+              done
+              log "No UDC available"
+              exit 1
+            ) >/dev/kmsg 2>&1 || log "USB gadget setup failed"
+          else
+            log "USB gadget configfs unavailable"
+          fi
+          # Read-only diagnostic output; no unauthenticated root shell.
+          for i in $(seq 1 10); do
+            [ -c /dev/ttyGS0 ] && break
+            sleep 1
+          done
+          if [ -c /dev/ttyGS0 ]; then
+            log "ttyGS0 ready"
+            (while true; do
+              printf '\\r\\nMIDO RAM BOOT V3 - Linux diagnostic alive\\r\\n'
+              uname -a
+              cat /proc/uptime
+              sleep 3
+            done) > /dev/ttyGS0 2>/dev/kmsg &
+          fi
+          log "diagnostics setup finished"
           /bin/busybox uname -a > /dev/kmsg
           exec </dev/console >/dev/console 2>&1
           echo 'MIDO RAM BOOT PASS - no persistent storage mounted'
@@ -72,7 +164,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v2", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v3", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -89,10 +181,11 @@ jobs:
           print("Android boot v0 layout verified:", len(check), "bytes")
           PY
           test -s out/mido-ramboot.img
+          test "$(stat -c %s out/mido-ramboot.img)" -lt 67108864
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v2-headless
+          name: mido-ramboot-v3-usb
           path: out/
           retention-days: 3
           if-no-files-found: error
