@@ -98,3 +98,5 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       # Public experimental artifact only when owner key is configured.
+
+# Trigger owner-configured test bundle build.
