@@ -33,12 +33,11 @@ jobs:
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
           exec </dev/console >/dev/console 2>&1
-          echo 'MIDO RAM BOOT PASS - no storage mounted'
+          echo 'MIDO RAM BOOT PASS - no persistent storage mounted'
           /bin/busybox uname -a
           while true; do /bin/busybox sleep 30; done
           EOF
           mkdir -p ramroot/bin
-          curl -fL --retry 3 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz -o index.tar.gz
           # Use distro-signed packages via apt instead of an unverified binary.
           sudo dpkg --add-architecture arm64
           printf '%s\n' 'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main universe' | sudo tee /etc/apt/sources.list.d/mido-arm64.list
@@ -46,7 +45,14 @@ jobs:
           sudo apt-get update
           apt-get download busybox-static:arm64
           dpkg-deb -x busybox-static_*_arm64.deb extracted
-          cp extracted/bin/busybox ramroot/bin/busybox
+          busybox="$(find extracted -type f -name busybox -print -quit)"
+          test -n "$busybox" && test -s "$busybox"
+          file "$busybox"
+          readelf -h "$busybox" | grep -q 'AArch64'
+          if readelf -l "$busybox" | grep -q 'INTERP'; then
+            echo "BusyBox is not static"; exit 1
+          fi
+          cp "$busybox" ramroot/bin/busybox
           chmod 755 ramroot/init ramroot/bin/busybox
           (cd ramroot; find . -print0 | cpio --null -o -H newc --owner=0:0) | gzip -9 > diagnostic.cpio.gz
       - name: Package candidate boot image
