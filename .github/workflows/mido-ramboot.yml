@@ -32,6 +32,8 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
+          echo '<5>MIDO RAM BOOT V2: init reached' > /dev/kmsg
+          /bin/busybox uname -a > /dev/kmsg
           exec </dev/console >/dev/console 2>&1
           echo 'MIDO RAM BOOT PASS - no persistent storage mounted'
           /bin/busybox uname -a
@@ -65,12 +67,12 @@ jobs:
           ramdisk = pathlib.Path("diagnostic.cpio.gz").read_bytes()
           assert gzip.decompress(ramdisk).startswith(b"070701")
           page = 4096
-          cmd = b"rdinit=/init console=tty0 loglevel=7 lk2nd.pass-simplefb lk2nd.pass-ramoops"
+          cmd = b"rdinit=/init console=tty0 loglevel=8 ignore_loglevel lk2nd.pass-ramoops=zap"
           ident = hashlib.sha1()
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v2", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -90,7 +92,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-diagnostic
+          name: mido-ramboot-v2-headless
           path: out/
           retention-days: 3
           if-no-files-found: error
