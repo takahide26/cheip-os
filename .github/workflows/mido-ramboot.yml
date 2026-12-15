@@ -1,0 +1,64 @@
+name: Mido RAM boot diagnostic
+on:
+  push:
+    branches: [mido-dev]
+    paths: ['.github/workflows/mido-ramboot.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    if: github.repository == 'takahide26/cheip-os' && github.ref == 'refs/heads/mido-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y mkbootimg cpio gzip curl unzip device-tree-compiler
+      - name: Retrieve verified alpha bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/takahide26/cheip-os/actions/artifacts/16887591952/zip > alpha.zip
+          echo '5f8f62d343dad8a05b7f89d845c12c50ac4562e050b420b26aa4387c3fa03d08  alpha.zip' | sha256sum -c -
+          unzip -q alpha.zip -d alpha
+          cd alpha
+          sha256sum -c SHA256SUMS
+          fdtget msm8953-xiaomi-mido.dtb / compatible | grep -q 'xiaomi,mido'
+      - name: Build minimal RAM-only initramfs
+        run: |
+          set -eu
+          mkdir -p ramroot/{dev,proc,sys}
+          cat > ramroot/init <<'EOF'
+          #!/bin/busybox sh
+          /bin/busybox mount -t devtmpfs devtmpfs /dev
+          /bin/busybox mount -t proc proc /proc
+          /bin/busybox mount -t sysfs sysfs /sys
+          exec </dev/console >/dev/console 2>&1
+          echo 'MIDO RAM BOOT PASS - no storage mounted'
+          /bin/busybox uname -a
+          while true; do /bin/busybox sleep 30; done
+          EOF
+          mkdir -p ramroot/bin
+          curl -fL --retry 3 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz -o index.tar.gz
+          # Use distro-signed packages via apt instead of an unverified binary.
+          sudo dpkg --add-architecture arm64
+          printf '%s\n' 'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main universe' | sudo tee /etc/apt/sources.list.d/mido-arm64.list
+          sudo sed -i '/^Architectures:/d; /^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          apt-get download busybox-static:arm64
+          dpkg-deb -x busybox-static_*_arm64.deb extracted
+          cp extracted/bin/busybox ramroot/bin/busybox
+          chmod 755 ramroot/init ramroot/bin/busybox
+          (cd ramroot; find . -print0 | cpio --null -o -H newc --owner=0:0) | gzip -9 > diagnostic.cpio.gz
+      - name: Package candidate boot image
+        run: |
+          mkdir out
+          cat alpha/vmlinuz alpha/msm8953-xiaomi-mido.dtb > kernel-dtb
+          mkbootimg --header_version 0 --kernel kernel-dtb --ramdisk diagnostic.cpio.gz --pagesize 4096 --cmdline 'rdinit=/init console=tty0 loglevel=7 lk2nd.pass-simplefb lk2nd.pass-ramoops' -o out/mido-ramboot.img
+          test -s out/mido-ramboot.img
+          (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mido-ramboot-diagnostic
+          path: out/
+          retention-days: 3
+          if-no-files-found: error
