@@ -1,0 +1,59 @@
+name: Mido Nura console experimental
+on:
+  push:
+    branches: [mido-dev]
+    paths:
+      - '.github/workflows/mido-rootfs.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rootfs:
+    if: github.repository == 'takahide26/cheip-os' && github.ref == 'refs/heads/mido-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y git openssl python3 kpartx xz-utils qemu-user-static binfmt-support
+          git clone --depth 1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git "$HOME/pmbootstrap"
+          git -C "$HOME/pmbootstrap" rev-parse HEAD
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$HOME/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Initialize isolated pmbootstrap
+        run: |
+          yes "" | pmbootstrap init || true
+          pmbootstrap config user mido
+          pmbootstrap config hostname mido-linux
+          echo "WORK=$(pmbootstrap config work)" >> "$GITHUB_ENV"
+          echo "APORTS=$(pmbootstrap config aports)" >> "$GITHUB_ENV"
+      - name: Select pinned Nura recipes
+        run: |
+          set -eu
+          test -n "$APORTS"
+          git -C "$APORTS" fetch --depth 1 https://gitlab.nura.eco/nura/pmaports.git e7cd2512e0039f544cfc2f2cec44ae22b2095fff
+          git -C "$APORTS" checkout --detach FETCH_HEAD
+          test "$(git -C "$APORTS" rev-parse HEAD)" = e7cd2512e0039f544cfc2f2cec44ae22b2095fff
+          pmbootstrap config device qcom-msm8953
+          pmbootstrap config ui console
+          pmbootstrap config
+      - name: Build console image on runner only
+        run: |
+          set -eu
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          pmbootstrap -y install --zap --password "$password"
+          test "$(git -C "$APORTS" rev-parse HEAD)" = e7cd2512e0039f544cfc2f2cec44ae22b2095fff
+          pmbootstrap export "$RUNNER_TEMP/mido-export"
+      - name: Inspect exported image metadata
+        run: |
+          ls -lhL "$RUNNER_TEMP/mido-export"
+          find -L "$RUNNER_TEMP/mido-export" -maxdepth 1 -type f -exec sha256sum {} +
+      - name: Diagnostic log
+        if: failure()
+        run: |
+          if [ -n "${WORK:-}" ] && [ -f "$WORK/log.txt" ]; then tail -n 100 "$WORK/log.txt"; fi
+      # No images uploaded; experimental runner-only build.
