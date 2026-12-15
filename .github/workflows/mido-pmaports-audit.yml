@@ -1,0 +1,23 @@
+name: Mido Nura source audit
+on:
+  push:
+    branches: [mido-dev]
+    paths:
+      - 'devices/xiaomi-mido/boot/audit-pmaports.sh'
+      - '.github/workflows/mido-pmaports-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.repository == 'takahide26/cheip-os' && github.ref == 'refs/heads/mido-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch official Nura package sources
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: git clone --depth 1 https://gitlab.nura.eco/nura/pmaports.git "$RUNNER_TEMP/pmaports"
+      - name: Inspect Mido device and kernel recipes
+        run: bash devices/xiaomi-mido/boot/audit-pmaports.sh "$RUNNER_TEMP/pmaports"
