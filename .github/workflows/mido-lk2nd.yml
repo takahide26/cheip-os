@@ -1,0 +1,28 @@
+name: Mido lk2nd experimental
+on:
+  push:
+    branches: [mido-dev]
+    paths:
+      - 'devices/xiaomi-mido/boot/build-lk2nd.sh'
+      - '.github/workflows/mido-lk2nd.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'takahide26/cheip-os' && github.ref == 'refs/heads/mido-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi device-tree-compiler python3 libfdt-dev make gcc g++ git
+      - name: Validate device metadata
+        run: python3 tools/device_check.py devices/xiaomi-mido
+      - name: Build experimental lk2nd
+        run: bash devices/xiaomi-mido/boot/build-lk2nd.sh "$RUNNER_TEMP/mido-output"
+      - name: Verify output
+        run: cd "$RUNNER_TEMP/mido-output" && sha256sum -c SHA256SUMS
+      - name: Record build metadata only
+        run: cat "$RUNNER_TEMP/mido-output/source-commit.txt" "$RUNNER_TEMP/mido-output/SHA256SUMS"
+      # Public fork: do not upload images or publish releases without owner approval.
