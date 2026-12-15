@@ -10,8 +10,11 @@ echo "Device recipe: $pkg"
 cat "$pkg"
 find "$(dirname "$pkg")" -type f -name 'deviceinfo*' -print -exec cat {} \;
 echo "Mido declarations:"
-grep -RinE 'xiaomi[-_]mido|msm8953[-_]mido|(^|[^[:alnum:]])mido([^[:alnum:]]|$)' "$(dirname "$pkg")"
-mapfile -t kernels < <(find "$root/device" -type f -path '*/linux*msm8953*/APKBUILD')
+if ! grep -RinE 'xiaomi[-_]mido|msm8953[-_]mido|(^|[^[:alnum:]])mido([^[:alnum:]]|$)' "$(dirname "$pkg")"; then
+  grep -F 'qcom/msm8953-*' "$(dirname "$pkg")/deviceinfo" || { echo "No MSM8953 DTB selector"; exit 1; }
+  echo "Generic DTB selector found; Mido DTB presence remains UNVERIFIED until kernel source inspection."
+fi
+mapfile -t kernels < <(find "$root" -type f -path '*/linux-postmarketos-qcom-msm8953/APKBUILD')
 [[ ${#kernels[@]} -ge 1 ]] || { echo "No MSM8953 kernel recipe found"; exit 1; }
 for k in "${kernels[@]}"; do
   echo "Kernel candidate: $k"
