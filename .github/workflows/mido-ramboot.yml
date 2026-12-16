@@ -59,7 +59,7 @@ jobs:
           # Resolve DRM, DSI and all packaged panel driver dependencies.
           display_modules='panel-xiaomi-tianma-nt35596'
           printf '%s\n' "$display_modules" > ramroot/display-modules.txt
-          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm msm simpledrm $display_modules edt_ft5x06 evdev wcn36xx qcom_wcnss_pil wcnss_ctrl qcom_smd qcom_glink_smem qrtr qrtr_smd qrtr_tun qrtr_mhi xhci_hcd xhci_plat_hcd usbhid hid_generic usb_storage uas sd_mod ext4 ext2 overlay; do
+          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm msm simpledrm $display_modules edt_ft5x06 evdev wcn36xx qcom_wcnss_pil wcnss_ctrl qcom_smd qcom_glink_smem qrtr qrtr_smd qrtr_tun qrtr_mhi xhci_hcd xhci_plat_hcd usbhid hid_generic usb_storage uas sd_mod ext4 ext2 overlay qcom_smbchg qcom_smbcharger qcom_smbb qcom_battmgr qcom_fg qcom_spmi_adc5 qcom_spmi_vadc qcom_spmi_adc_tm5; do
             modprobe -d "$stage" -S 7.1.3-msm8953 --show-depends "$m" > deps.txt 2>/dev/null || true
             while read -r action file rest; do
               [ "$action" = insmod ] || continue
@@ -224,8 +224,23 @@ jobs:
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage-test storage-result rootfs-test rootfs-result userspace-failure storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage-test storage-result rootfs-test rootfs-result userspace-failure power power-start storage mounts modules log' ;;
                     ping) echo PONG ;;
+                    power-start)
+                      for m in qcom_smbchg qcom_smbcharger qcom_smbb qcom_battmgr qcom_fg qcom_spmi_adc5 qcom_spmi_vadc qcom_spmi_adc_tm5; do
+                        modprobe "$m" 2>&1 || true
+                      done
+                      sleep 2
+                      ls -l /sys/class/power_supply ;;
+                    power)
+                      for d in /sys/class/power_supply/*; do
+                        [ -d "$d" ] || continue
+                        echo "Supply: ${d##*/}"
+                        for a in type present online status capacity voltage_now current_now temp health; do
+                          [ ! -r "$d/$a" ] || { printf '%s: ' "$a"; cat "$d/$a"; }
+                        done
+                      done
+                      dmesg | grep -iE 'battery|charger|fuel.gauge|power.supply|smbch' | tail -n 60 ;;
                     userspace-failure)
                       cat /userspace-failure.txt /userspace-stages.txt 2>/dev/null || true
                       dmesg | grep -iE 'MIDO V9|overlay|ext4|switch_root' | tail -n 100 ;;
@@ -544,7 +559,7 @@ jobs:
           mount -t proc proc /proc
           mount -t sysfs sysfs /sys
           exec </dev/console >/dev/console 2>&1
-          say() { echo "MIDO V9.1.2: $*"; echo "<5>MIDO V9.1.2: $*" > /dev/kmsg; printf '%s\n' "$*" >> /userspace-stages.txt; }
+          say() { echo "MIDO V9.2: $*"; echo "<5>MIDO V9.2: $*" > /dev/kmsg; printf '%s\n' "$*" >> /userspace-stages.txt; }
           fallback() {
             printf '%s\n' "$*" > /userspace-failure.txt
             say "PRE-HANDOFF FAILURE: $*"
@@ -607,15 +622,17 @@ jobs:
           mkdir -p /newroot/etc/systemd/system /newroot/usr/local/bin /newroot/dev /newroot/proc /newroot/sys /newroot/run
           cat > /newroot/etc/systemd/system/mido-probe.target <<'UNIT'
           [Unit]
-          Description=Mido isolated PID1 probe
+          Description=Mido controlled services probe
           DefaultDependencies=no
           Requires=mido-probe.service
-          After=mido-probe.service
+          Wants=systemd-journald.service systemd-udevd.service
+          After=systemd-journald.service systemd-udevd.service
           UNIT
           cat > /newroot/etc/systemd/system/mido-probe.service <<'UNIT'
           [Unit]
-          Description=Mido console PID1 proof
+          Description=Mido console services and power proof
           DefaultDependencies=no
+          After=systemd-journald.service systemd-udevd.service
           [Service]
           Type=simple
           ExecStart=/usr/local/bin/mido-probe
@@ -625,20 +642,45 @@ jobs:
           UNIT
           cat > /newroot/usr/local/bin/mido-probe <<'PROBE'
           #!/bin/sh
-          echo '=== MIDO V9.1.2 USERSPACE PROBE ==='
+          echo '=== MIDO V9.2 USERSPACE PROBE ==='
           printf 'PID 1: '; cat /proc/1/comm
           cat /etc/os-release
           uname -r
           cat /proc/mounts
-          echo 'KEEP USB ATTACHED. Photograph this screen.'
-          while :; do sleep 30; done
+          echo '=== CONTROLLED SYSTEM SERVICES ==='
+          for s in systemd-journald.service systemd-udevd.service; do
+            printf '%s: ' "$s"
+            systemctl is-active "$s" || true
+          done
+          echo '=== POWER SUPPLY PROBE ==='
+          for m in qcom_smbchg qcom_smbcharger qcom_smbb qcom_battmgr qcom_fg qcom_spmi_adc5 qcom_spmi_vadc qcom_spmi_adc_tm5; do
+            modprobe "$m" 2>/dev/null || true
+          done
+          while :; do
+            found=0
+            for d in /sys/class/power_supply/*; do
+              [ -d "$d" ] || continue
+              found=1
+              echo "Supply: ${d##*/}"
+              for a in type present online status capacity voltage_now current_now temp health; do
+                [ ! -r "$d/$a" ] || { printf '%s: ' "$a"; cat "$d/$a"; }
+              done
+              if [ "$(cat "$d/type" 2>/dev/null)" = Battery ]; then
+                cap="$(cat "$d/capacity" 2>/dev/null)"
+                case "$cap" in ''|*[!0-9]*) ;; *) [ "$cap" -gt 15 ] || echo 'LOW BATTERY: shut down and charge in Android' ;; esac
+              fi
+            done
+            [ "$found" = 1 ] || echo 'POWER SUPPLY NOT EXPOSED: charging/battery unknown'
+            echo 'KEEP USB ATTACHED. Photograph this screen.'
+            sleep 30
+          done
           PROBE
           chmod 755 /newroot/usr/local/bin/mido-probe
           # Keep backing mounts reachable after switch_root.
           mkdir -p /newroot/mido-backing/lower /newroot/mido-backing/upper
           mount --move /lower /newroot/mido-backing/lower 2>>/userspace-stages.txt || fallback 'Lower move failed'
           mount --move /upper /newroot/mido-backing/upper || { say 'Upper move failed; reboot required'; while :; do sleep 30; done; }
-          say 'HANDOFF TO SYSTEMD PID1 (isolated probe)'
+          say 'HANDOFF TO SYSTEMD PID1 (controlled services probe)'
           mount --move /dev /newroot/dev && mount --move /proc /newroot/proc && mount --move /sys /newroot/sys || { echo 'Mount handoff failed; reboot required'; while :; do sleep 30; done; }
           exec switch_root /newroot /usr/lib/systemd/systemd --unit=mido-probe.target
           EOF
@@ -698,7 +740,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img mido-userspace.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v912-userspace
+          name: mido-ramboot-v92-services
           path: out/
           retention-days: 3
           if-no-files-found: error
