@@ -83,6 +83,25 @@ jobs:
               done
             done
           done
+          # Device-specific ZAP firmware: use only the packaged Mido directory.
+          for dir in rootmnt/lib/firmware/qcom/msm8953/xiaomi/mido rootmnt/usr/lib/firmware/qcom/msm8953/xiaomi/mido; do
+            [ -d "$dir" ] || continue
+            for src in "$dir"/a506_zap.*; do
+              [ -f "$src" ] || continue
+              name="${src##*/}"
+              dest=ramroot/lib/firmware/qcom/msm8953/xiaomi/mido
+              mkdir -p "$dest"
+              case "$name" in
+                *.xz) xz -dc "$src" > "$dest/${name%.xz}" ;;
+                *.zst) zstd -dc "$src" > "$dest/${name%.zst}" ;;
+                *) cp -L "$src" "$dest/$name" ;;
+              esac
+            done
+          done
+          find ramroot/lib/firmware -type f -print
+          if [ ! -s ramroot/lib/firmware/qcom/msm8953/xiaomi/mido/a506_zap.mdt ]; then
+            echo '::warning::Mido ZAP firmware absent from verified rootfs'
+          fi
           ls -l ramroot/lib/firmware/qcom
           # Missing firmware is reported, not fabricated or copied from a handset.
           # Do not include firmware extracted from a physical handset.
@@ -96,10 +115,10 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V6: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V7: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V6: $*" > /dev/kmsg; }
+          log() { echo "<5>MIDO V7: $*" > /dev/kmsg; }
           # Start the known panel and DRM before unused regulators time out.
           modprobe panel-xiaomi-tianma-nt35596 >/dev/kmsg 2>&1 || log "panel load failed"
           modprobe msm >/dev/kmsg 2>&1 || log "msm load failed"
@@ -149,7 +168,7 @@ jobs:
             (
               while true; do
                 stty -F /dev/ttyGS0 raw -echo 2>/dev/null || true
-                printf 'MIDO V6 READY - type help\n'
+                printf 'MIDO V7 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
@@ -174,7 +193,7 @@ jobs:
                       ls -l /sys/class/drm /sys/class/graphics
                       dmesg | grep -iE 'drm|dsi|panel|framebuffer|simplefb|backlight|ibb' | tail -n 100 ;;
                     gpu)
-                      ls -l /lib/firmware/qcom /dev/dri
+                      ls -l /lib/firmware/qcom /dev/dri; find /lib/firmware -type f
                       for d in /sys/bus/mipi-dsi/devices/*; do
                         [ -e "$d" ] || continue
                         ls -l "$d/driver"
@@ -246,7 +265,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v6", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v7", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -267,7 +286,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v6-gpu
+          name: mido-ramboot-v7-zap
           path: out/
           retention-days: 3
           if-no-files-found: error
