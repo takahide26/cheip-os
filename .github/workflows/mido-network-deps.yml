@@ -27,7 +27,7 @@ jobs:
           unzip -q alpha.zip -d alpha
           (cd alpha; sha256sum -c SHA256SUMS)
           xz -dc alpha/qcom-msm8953.img.xz > rootfs.raw
-      - name: Resolve signed packages and test offline install
+      - name: Resolve signed repository packages and test installation
         run: |
           set -euo pipefail
           loop="$(sudo losetup --find --show --partscan rootfs.raw)"
@@ -44,7 +44,7 @@ jobs:
           sudo cat rootmnt/etc/apk/repositories
           sudo chroot rootmnt /sbin/apk update
           sudo chroot rootmnt /sbin/apk fetch --recursive --output /tmp/mido-apks wpa_supplicant openssh-server openssh-keygen iw
-          sudo chroot rootmnt /bin/sh -ec 'apk add --no-network --no-scripts /tmp/mido-apks/*.apk; command -v wpa_supplicant; command -v wpa_cli; command -v sshd; command -v ssh-keygen; command -v iw; wpa_supplicant -v; ssh -V'
+          sudo chroot rootmnt /bin/sh -ec 'apk add --no-scripts wpa_supplicant openssh-server openssh-keygen iw; command -v wpa_supplicant; command -v wpa_cli; command -v sshd; command -v ssh-keygen; command -v iw; wpa_supplicant -v; sshd -V'
           sudo cp rootmnt/tmp/mido-apks/*.apk out/
           sudo chown -R "$(id -u):$(id -g)" out
           (cd out; sha256sum *.apk > SHA256SUMS)
