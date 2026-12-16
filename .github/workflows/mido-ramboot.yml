@@ -152,10 +152,10 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V8.2: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V8.3: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V8.2: $*" > /dev/kmsg; }
+          log() { echo "<5>MIDO V8.3: $*" > /dev/kmsg; }
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
             modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
           done
@@ -205,12 +205,12 @@ jobs:
               while true; do
                 (
                 stty -F /dev/ttyGS0 raw -echo -hupcl clocal 2>/dev/null || true
-                printf 'MIDO V8.2 READY - type help\n'
+                printf 'MIDO V8.3 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage-test storage-result storage mounts modules log' ;;
                     ping) echo PONG ;;
                     info) uname -a; cat /proc/cmdline ;;
                     uptime) cat /proc/uptime ;;
@@ -335,6 +335,63 @@ jobs:
                     otg-result)
                       cat /otg-result.txt 2>/dev/null || echo 'No OTG sample yet'
                       dmesg | grep -iE 'OTG|xhci|usb|hid' | tail -n 80 ;;
+                    storage-test)
+                      if [ -e /tmp-otg-running ]; then
+                        echo 'OTG test already active'
+                      else
+                        touch /tmp-otg-running
+                        echo 'Unplug laptop now. Attach flash drive when LCD requests it. No storage writes or mounts.'
+                        (
+                          sleep 10
+                          for m in usb_storage uas sd_mod; do
+                            modprobe "$m" 2>/dev/null || true
+                          done
+                          role=/sys/class/usb_role/7000000.usb-role-switch/role
+                          udc=/sys/kernel/config/usb_gadget/mido/UDC
+                          : > /storage-result.txt
+                          echo '' > "$udc"
+                          if echo host > "$role"; then
+                            echo 'MIDO STORAGE TEST: connect OTG flash drive now' > /dev/console
+                            log 'Storage host requested'
+                            for i in $(seq 1 10); do
+                              echo "Storage sample $i/10; role=$(cat "$role")" >> /storage-result.txt
+                              for d in /sys/block/sd*; do
+                                [ -e "$d" ] || continue
+                                case "$(readlink -f "$d")" in
+                                  */usb[0-9]*/*) ;;
+                                  *) continue ;;
+                                esac
+                                n="${d##*/}"
+                                [ -b "/dev/$n" ] || continue
+                                # Query metadata only; never mount, format or write.
+                                {
+                                  echo "USB disk: /dev/$n"
+                                  for a in size ro removable device/vendor device/model; do
+                                    [ ! -f "$d/$a" ] || { printf '%s: ' "$a"; cat "$d/$a"; }
+                                  done
+                                  for p in "$d"/"$n"[0-9]*; do
+                                    [ -f "$p/size" ] || continue
+                                    echo "Partition: ${p##*/} sectors=$(cat "$p/size")"
+                                  done
+                                } >> /storage-result.txt
+                                echo "USB disk detected: $n sectors=$(cat "$d/size")" > /dev/console
+                              done
+                              sleep 5
+                            done
+                          else
+                            echo 'Storage host request failed' >> /storage-result.txt
+                            echo 'Storage host request failed' > /dev/console
+                          fi
+                          echo 'Storage test finished. Unplug OTG, reconnect laptop.' > /dev/console
+                          sleep 10
+                          echo device > "$role" || log 'USB device restore failed'
+                          echo 7000000.usb > "$udc" || log 'ACM rebind failed'
+                          rm -f /tmp-otg-running
+                        ) </dev/null >/dev/kmsg 2>&1 &
+                      fi ;;
+                    storage-result)
+                      cat /storage-result.txt 2>/dev/null || echo 'No storage sample yet'
+                      dmesg | grep -iE 'usb-storage|uas|scsi|sd[a-z]|xhci|Storage host' | tail -n 100 ;;
                     otg-info)
                       echo 'USB host/HID candidate modules; role unchanged'
                       find /lib/modules -type f | grep -E 'xhci|usbhid|hid-generic|usb-storage|uas\.ko|sd_mod'
@@ -403,7 +460,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v82", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v83", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -424,7 +481,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v82-otg
+          name: mido-ramboot-v83-storage
           path: out/
           retention-days: 3
           if-no-files-found: error
