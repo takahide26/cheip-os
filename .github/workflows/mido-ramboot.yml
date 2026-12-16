@@ -115,13 +115,10 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V7: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V7.1: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V7: $*" > /dev/kmsg; }
-          # Start the known panel and DRM before unused regulators time out.
-          modprobe panel-xiaomi-tianma-nt35596 >/dev/kmsg 2>&1 || log "panel load failed"
-          modprobe msm >/dev/kmsg 2>&1 || log "msm load failed"
+          log() { echo "<5>MIDO V7.1: $*" > /dev/kmsg; }
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
             modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
           done
@@ -159,6 +156,7 @@ jobs:
             log "USB gadget configfs unavailable"
           fi
           # Read-only diagnostic output; no unauthenticated root shell.
+          # Reopen ACM for each session; keep supervisor independent of tty hangups.
           for i in $(seq 1 10); do
             [ -c /dev/ttyGS0 ] && break
             sleep 1
@@ -166,9 +164,11 @@ jobs:
           if [ -c /dev/ttyGS0 ]; then
             log "ttyGS0 ready"
             (
+              trap '' HUP PIPE
               while true; do
-                stty -F /dev/ttyGS0 raw -echo 2>/dev/null || true
-                printf 'MIDO V7 READY - type help\n'
+                (
+                stty -F /dev/ttyGS0 raw -echo -hupcl clocal 2>/dev/null || true
+                printf 'MIDO V7.1 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
@@ -220,11 +220,18 @@ jobs:
                   esac
                   printf '\nEND\n'
                 done
+                ) </dev/ttyGS0 >/dev/ttyGS0 2>&1
                 sleep 1
               done
-            ) </dev/ttyGS0 >/dev/ttyGS0 2>&1 &
+            ) </dev/null >/dev/kmsg 2>&1 &
           fi
           log "diagnostics setup finished"
+          # Display/GPU starts only after ACM supervisor is launched.
+          (
+            modprobe panel-xiaomi-tianma-nt35596 || log "panel load failed"
+            modprobe msm || log "msm load failed"
+            log "display module loading finished"
+          ) </dev/null >/dev/kmsg 2>&1 &
           /bin/busybox uname -a > /dev/kmsg
           exec </dev/console >/dev/console 2>&1
           echo 'MIDO RAM BOOT PASS - no persistent storage mounted'
@@ -265,7 +272,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v7", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v71", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -286,7 +293,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v7-zap
+          name: mido-ramboot-v71-usb
           path: out/
           retention-days: 3
           if-no-files-found: error
