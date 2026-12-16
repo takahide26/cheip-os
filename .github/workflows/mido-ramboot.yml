@@ -42,7 +42,10 @@ jobs:
           stage="$PWD/module-source"
           mkdir -p "$stage/lib/modules"
           ln -s "$(realpath "$moddir")" "$stage/lib/modules/7.1.3-msm8953"
-          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
+          # Resolve DRM, DSI and all packaged panel driver dependencies.
+          display_modules="$(find "$moddir" -type f \( -path '*/drivers/gpu/drm/panel/*.ko*' -o -path '*/drivers/gpu/drm/msm/*.ko*' -o -name 'simpledrm.ko*' \) | sed -E 's|.*/||; s/\.ko(\..*)?$//' | sort -u)"
+          printf '%s\n' "$display_modules" > ramroot/display-modules.txt
+          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm msm simpledrm $display_modules; do
             modprobe -d "$stage" -S 7.1.3-msm8953 --show-depends "$m" > deps.txt 2>/dev/null || true
             while read -r action file rest; do
               [ "$action" = insmod ] || continue
@@ -61,6 +64,11 @@ jobs:
           find ramroot/lib/modules -name '*.ko.xz' -exec xz -d {} \;
           find ramroot/lib/modules -name '*.ko.gz' -exec gzip -d {} \;
           depmod -b "$PWD/ramroot" 7.1.3-msm8953
+          echo 'Display module candidates:'
+          cat ramroot/display-modules.txt
+          find ramroot/lib/modules -name '*msm*.ko' -o -name '*panel*.ko'
+          # Do not include firmware extracted from a physical handset.
+          # Display dependencies are loaded only on explicit diagnostic command.
           sudo umount rootmnt
           sudo losetup -d "$loop"
           trap - EXIT
@@ -70,10 +78,10 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V4: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V5: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V4: $*" > /dev/kmsg; }
+          log() { echo "<5>MIDO V5: $*" > /dev/kmsg; }
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
             modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
           done
@@ -120,16 +128,30 @@ jobs:
             (
               while true; do
                 stty -F /dev/ttyGS0 raw -echo 2>/dev/null || true
-                printf 'MIDO V4 READY - type help\n'
+                printf 'MIDO V5 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display usb wifi storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start usb wifi storage mounts modules log' ;;
                     ping) echo PONG ;;
                     info) uname -a; cat /proc/cmdline ;;
                     uptime) cat /proc/uptime ;;
                     memory) cat /proc/meminfo ;;
+                    display-candidates)
+                      cat /display-modules.txt
+                      for f in /sys/bus/mipi-dsi/devices/*/modalias /sys/bus/platform/devices/*display*/modalias; do
+                        [ -f "$f" ] && { printf '%s: ' "$f"; cat "$f"; }
+                      done ;;
+                    display-start)
+                      echo 'Loading packaged display drivers; no storage mounts'
+                      for m in $(cat /display-modules.txt); do
+                        case "$m" in panel*) modprobe "$m" 2>&1 || true ;; esac
+                      done
+                      modprobe msm 2>&1 || true
+                      sleep 3
+                      ls -l /sys/class/drm /sys/class/graphics
+                      dmesg | grep -iE 'drm|dsi|panel|framebuffer|simplefb|backlight|ibb' | tail -n 100 ;;
                     display)
                       ls -l /sys/class/graphics /sys/class/drm /sys/class/backlight
                       for f in /sys/class/graphics/fb*/name /sys/class/graphics/fb*/bits_per_pixel /sys/class/graphics/fb*/stride /sys/class/drm/*/status /sys/class/backlight/*/actual_brightness; do
@@ -195,7 +217,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v4", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v5", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -216,7 +238,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v4-terminal
+          name: mido-ramboot-v5-display
           path: out/
           retention-days: 3
           if-no-files-found: error
