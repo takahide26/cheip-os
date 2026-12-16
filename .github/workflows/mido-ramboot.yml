@@ -544,7 +544,7 @@ jobs:
           mount -t proc proc /proc
           mount -t sysfs sysfs /sys
           exec </dev/console >/dev/console 2>&1
-          say() { echo "MIDO V9.1.1: $*"; echo "<5>MIDO V9.1.1: $*" > /dev/kmsg; printf '%s\n' "$*" >> /userspace-stages.txt; }
+          say() { echo "MIDO V9.1.2: $*"; echo "<5>MIDO V9.1.2: $*" > /dev/kmsg; printf '%s\n' "$*" >> /userspace-stages.txt; }
           fallback() {
             printf '%s\n' "$*" > /userspace-failure.txt
             say "PRE-HANDOFF FAILURE: $*"
@@ -592,7 +592,12 @@ jobs:
           say "Selected external partition $p"
           mount -t ext4 -o ro,noload "$p" /lower 2>>/userspace-stages.txt || fallback 'RootFS mount failed'
           say 'EXT4 lower mounted'
-          grep -q '^ID=nura$' /lower/etc/os-release || fallback 'Unexpected OS'
+          # Accept the verified distro ID in its quoted or unquoted representation.
+          os_id="$(sed -n 's/^ID=//p' /lower/etc/os-release)"
+          case "$os_id" in
+            nura|'"nura"'|"'nura'") ;;
+            *) fallback "Unexpected OS ID: $os_id" ;;
+          esac
           say 'Nura identity verified'
           [ -f /lower/usr/lib/systemd/systemd ] || fallback 'Systemd absent'
           mount -t tmpfs -o size=512m tmpfs /upper || fallback 'RAM overlay allocation failed'
@@ -620,7 +625,7 @@ jobs:
           UNIT
           cat > /newroot/usr/local/bin/mido-probe <<'PROBE'
           #!/bin/sh
-          echo '=== MIDO V9.1.1 USERSPACE PROBE ==='
+          echo '=== MIDO V9.1.2 USERSPACE PROBE ==='
           printf 'PID 1: '; cat /proc/1/comm
           cat /etc/os-release
           uname -r
@@ -693,7 +698,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img mido-userspace.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v911-userspace
+          name: mido-ramboot-v912-userspace
           path: out/
           retention-days: 3
           if-no-files-found: error
