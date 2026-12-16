@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           loop="$(sudo losetup --find --show --partscan rootfs.raw)"
           mkdir -p rootmnt out
-          trap 'sudo umount rootmnt/dev 2>/dev/null || true; sudo umount rootmnt/proc 2>/dev/null || true; sudo umount rootmnt 2>/dev/null || true; sudo losetup -d "$loop"' EXIT
+          trap 'sudo umount baseline/proc 2>/dev/null || true; sudo umount baseline/dev 2>/dev/null || true; sudo umount rootmnt/dev 2>/dev/null || true; sudo umount rootmnt/proc 2>/dev/null || true; sudo umount rootmnt 2>/dev/null || true; sudo losetup -d "$loop"' EXIT
           sudo udevadm settle
           sudo mount "${loop}p2" rootmnt
           sudo mount --bind /dev rootmnt/dev
@@ -58,6 +58,9 @@ jobs:
           sudo tar -tzf out/network-overlay.tar.gz > out/overlay-files.txt
           # Reapply the exact payload to a clean copy and verify executables.
           sudo tar -C baseline -xzf out/network-overlay.tar.gz
+          sudo mkdir -p baseline/dev baseline/proc
+          sudo mount --bind /dev baseline/dev
+          sudo mount -t proc proc baseline/proc
           sudo chroot baseline /bin/sh -ec 'wpa_supplicant -v; sshd -V; command -v wpa_cli; command -v ssh-keygen; command -v iw'
           
           sudo cp rootmnt/tmp/mido-apks/*.apk out/
@@ -65,7 +68,7 @@ jobs:
           (cd out; sha256sum *.apk network-overlay.tar.gz overlay-files.txt > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-v943-network-overlay
+          name: mido-v944-network-overlay
           path: out/
           retention-days: 3
           if-no-files-found: error
