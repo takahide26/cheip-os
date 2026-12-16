@@ -43,7 +43,7 @@ jobs:
           mkdir -p "$stage/lib/modules"
           ln -s "$(realpath "$moddir")" "$stage/lib/modules/7.1.3-msm8953"
           # Resolve DRM, DSI and all packaged panel driver dependencies.
-          display_modules="$(find "$moddir" -type f \( -path '*/drivers/gpu/drm/panel/*.ko*' -o -path '*/drivers/gpu/drm/msm/*.ko*' -o -name 'simpledrm.ko*' \) | sed -E 's|.*/||; s/\.ko(\..*)?$//' | sort -u)"
+          display_modules='panel-xiaomi-tianma-nt35596'
           printf '%s\n' "$display_modules" > ramroot/display-modules.txt
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm msm simpledrm $display_modules; do
             modprobe -d "$stage" -S 7.1.3-msm8953 --show-depends "$m" > deps.txt 2>/dev/null || true
@@ -67,6 +67,24 @@ jobs:
           echo 'Display module candidates:'
           cat ramroot/display-modules.txt
           find ramroot/lib/modules -name '*msm*.ko' -o -name '*panel*.ko'
+          # Copy only packaged GPU firmware from the verified distribution image.
+          mkdir -p ramroot/lib/firmware/qcom
+          for name in a530_pm4.fw a530_pfp.fw a530_zap.mdt a530_zap.mbn a530_zap.b00 a530_zap.b01 a530_zap.b02; do
+            for dir in rootmnt/lib/firmware/qcom rootmnt/usr/lib/firmware/qcom; do
+              for suffix in '' .xz .zst; do
+                src="$dir/$name$suffix"
+                [ -f "$src" ] || continue
+                case "$suffix" in
+                  .xz) xz -dc "$src" > "ramroot/lib/firmware/qcom/$name" ;;
+                  .zst) zstd -dc "$src" > "ramroot/lib/firmware/qcom/$name" ;;
+                  *) cp -L "$src" "ramroot/lib/firmware/qcom/$name" ;;
+                esac
+                break 2
+              done
+            done
+          done
+          ls -l ramroot/lib/firmware/qcom
+          # Missing firmware is reported, not fabricated or copied from a handset.
           # Do not include firmware extracted from a physical handset.
           # Display dependencies are loaded only on explicit diagnostic command.
           sudo umount rootmnt
@@ -78,10 +96,13 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V5: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V6: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V5: $*" > /dev/kmsg; }
+          log() { echo "<5>MIDO V6: $*" > /dev/kmsg; }
+          # Start the known panel and DRM before unused regulators time out.
+          modprobe panel-xiaomi-tianma-nt35596 >/dev/kmsg 2>&1 || log "panel load failed"
+          modprobe msm >/dev/kmsg 2>&1 || log "msm load failed"
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
             modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
           done
@@ -128,12 +149,12 @@ jobs:
             (
               while true; do
                 stty -F /dev/ttyGS0 raw -echo 2>/dev/null || true
-                printf 'MIDO V5 READY - type help\n'
+                printf 'MIDO V6 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display display-candidates display-start usb wifi storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb wifi storage mounts modules log' ;;
                     ping) echo PONG ;;
                     info) uname -a; cat /proc/cmdline ;;
                     uptime) cat /proc/uptime ;;
@@ -152,6 +173,14 @@ jobs:
                       sleep 3
                       ls -l /sys/class/drm /sys/class/graphics
                       dmesg | grep -iE 'drm|dsi|panel|framebuffer|simplefb|backlight|ibb' | tail -n 100 ;;
+                    gpu)
+                      ls -l /lib/firmware/qcom /dev/dri
+                      for d in /sys/bus/mipi-dsi/devices/*; do
+                        [ -e "$d" ] || continue
+                        ls -l "$d/driver"
+                        [ ! -f "$d/modalias" ] || cat "$d/modalias"
+                      done
+                      dmesg | grep -iE 'adreno|gpu|firmware|drm|imageblit' | tail -n 100 ;;
                     display)
                       ls -l /sys/class/graphics /sys/class/drm /sys/class/backlight
                       for f in /sys/class/graphics/fb*/name /sys/class/graphics/fb*/bits_per_pixel /sys/class/graphics/fb*/stride /sys/class/drm/*/status /sys/class/backlight/*/actual_brightness; do
@@ -217,7 +246,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v5", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v6", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -238,7 +267,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v5-display
+          name: mido-ramboot-v6-gpu
           path: out/
           retention-days: 3
           if-no-files-found: error
