@@ -224,8 +224,11 @@ jobs:
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage-test storage-result rootfs-test rootfs-result storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage-test storage-result rootfs-test rootfs-result userspace-failure storage mounts modules log' ;;
                     ping) echo PONG ;;
+                    userspace-failure)
+                      cat /userspace-failure.txt /userspace-stages.txt 2>/dev/null || true
+                      dmesg | grep -iE 'MIDO V9|overlay|ext4|switch_root' | tail -n 100 ;;
                     info) uname -a; cat /proc/cmdline ;;
                     uptime) cat /proc/uptime ;;
                     memory) cat /proc/meminfo ;;
@@ -541,8 +544,9 @@ jobs:
           mount -t proc proc /proc
           mount -t sysfs sysfs /sys
           exec </dev/console >/dev/console 2>&1
-          say() { echo "MIDO V9.1: $*"; echo "<5>MIDO V9.1: $*" > /dev/kmsg; }
+          say() { echo "MIDO V9.1.1: $*"; echo "<5>MIDO V9.1.1: $*" > /dev/kmsg; printf '%s\n' "$*" >> /userspace-stages.txt; }
           fallback() {
+            printf '%s\n' "$*" > /userspace-failure.txt
             say "PRE-HANDOFF FAILURE: $*"
             umount /newroot 2>/dev/null || true
             umount /upper 2>/dev/null || true
@@ -562,6 +566,8 @@ jobs:
           done
           [ -b /dev/mmcblk0 ] || fallback 'Internal disk not enumerated'
           say 'Internal eMMC block devices read-only'
+          say 'DISCONNECT LAPTOP NOW; wait for INSERT PREPARED SANDISK prompt'
+          sleep 12
           echo host > /sys/class/usb_role/7000000.usb-role-switch/role || fallback 'USB host request failed'
           say 'INSERT PREPARED SANDISK USB NOW; KEEP ATTACHED'
           mkdir -p /lower /upper /newroot
@@ -583,12 +589,15 @@ jobs:
           [ -n "$p" ] || fallback 'Expected USB not found'
           blockdev --setro "$p" || fallback 'Cannot protect USB root partition'
           [ "$(blockdev --getro "$p")" = 1 ] || fallback 'USB read-only check failed'
-          mount -t ext4 -o ro,noload "$p" /lower || fallback 'RootFS mount failed'
-          grep -q '^ID=nura$' /lower/etc/os-release || fallback 'Unexpected OS'
+          say "Selected external partition $p"
+          mount -t ext4 -o ro,noload "$p" /lower 2>>/userspace-stages.txt || fallback 'RootFS mount failed'
+          say 'EXT4 lower mounted'
+          grep -q '^ID=nura
           [ -f /lower/usr/lib/systemd/systemd ] || fallback 'Systemd absent'
           mount -t tmpfs -o size=512m tmpfs /upper || fallback 'RAM overlay allocation failed'
           mkdir -p /upper/data /upper/work
-          mount -t overlay overlay -o lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work /newroot || fallback 'Overlay mount failed'
+          mount -t overlay overlay -o lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work /newroot 2>>/userspace-stages.txt || fallback 'Overlay mount failed'
+          say 'Overlay mounted'
           mkdir -p /newroot/etc/systemd/system /newroot/usr/local/bin /newroot/dev /newroot/proc /newroot/sys /newroot/run
           cat > /newroot/etc/systemd/system/mido-probe.target <<'UNIT'
           [Unit]
@@ -610,7 +619,7 @@ jobs:
           UNIT
           cat > /newroot/usr/local/bin/mido-probe <<'PROBE'
           #!/bin/sh
-          echo '=== MIDO V9.1 USERSPACE PROBE ==='
+          echo '=== MIDO V9.1.1 USERSPACE PROBE ==='
           printf 'PID 1: '; cat /proc/1/comm
           cat /etc/os-release
           uname -r
@@ -621,7 +630,7 @@ jobs:
           chmod 755 /newroot/usr/local/bin/mido-probe
           # Keep backing mounts reachable after switch_root.
           mkdir -p /newroot/mido-backing/lower /newroot/mido-backing/upper
-          mount --move /lower /newroot/mido-backing/lower || fallback 'Lower move failed'
+          mount --move /lower /newroot/mido-backing/lower 2>>/userspace-stages.txt || fallback 'Lower move failed'
           mount --move /upper /newroot/mido-backing/upper || { say 'Upper move failed; reboot required'; while :; do sleep 30; done; }
           say 'HANDOFF TO SYSTEMD PID1 (isolated probe)'
           mount --move /dev /newroot/dev && mount --move /proc /newroot/proc && mount --move /sys /newroot/sys || { echo 'Mount handoff failed; reboot required'; while :; do sleep 30; done; }
@@ -683,7 +692,112 @@ jobs:
           (cd out; sha256sum mido-ramboot.img mido-userspace.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v91-userspace
+          name: mido-ramboot-v911-userspace
+          path: out/
+          retention-days: 3
+          if-no-files-found: error
+ /lower/etc/os-release || fallback 'Unexpected OS'
+          say 'Nura identity verified'
+          [ -f /lower/usr/lib/systemd/systemd ] || fallback 'Systemd absent'
+          mount -t tmpfs -o size=512m tmpfs /upper || fallback 'RAM overlay allocation failed'
+          mkdir -p /upper/data /upper/work
+          mount -t overlay overlay -o lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work /newroot 2>>/userspace-stages.txt || fallback 'Overlay mount failed'
+          say 'Overlay mounted'
+          mkdir -p /newroot/etc/systemd/system /newroot/usr/local/bin /newroot/dev /newroot/proc /newroot/sys /newroot/run
+          cat > /newroot/etc/systemd/system/mido-probe.target <<'UNIT'
+          [Unit]
+          Description=Mido isolated PID1 probe
+          DefaultDependencies=no
+          Requires=mido-probe.service
+          After=mido-probe.service
+          UNIT
+          cat > /newroot/etc/systemd/system/mido-probe.service <<'UNIT'
+          [Unit]
+          Description=Mido console PID1 proof
+          DefaultDependencies=no
+          [Service]
+          Type=simple
+          ExecStart=/usr/local/bin/mido-probe
+          StandardOutput=tty
+          StandardError=tty
+          TTYPath=/dev/console
+          UNIT
+          cat > /newroot/usr/local/bin/mido-probe <<'PROBE'
+          #!/bin/sh
+          echo '=== MIDO V9.1.1 USERSPACE PROBE ==='
+          printf 'PID 1: '; cat /proc/1/comm
+          cat /etc/os-release
+          uname -r
+          cat /proc/mounts
+          echo 'KEEP USB ATTACHED. Photograph this screen.'
+          while :; do sleep 30; done
+          PROBE
+          chmod 755 /newroot/usr/local/bin/mido-probe
+          # Keep backing mounts reachable after switch_root.
+          mkdir -p /newroot/mido-backing/lower /newroot/mido-backing/upper
+          mount --move /lower /newroot/mido-backing/lower 2>>/userspace-stages.txt || fallback 'Lower move failed'
+          mount --move /upper /newroot/mido-backing/upper || { say 'Upper move failed; reboot required'; while :; do sleep 30; done; }
+          say 'HANDOFF TO SYSTEMD PID1 (isolated probe)'
+          mount --move /dev /newroot/dev && mount --move /proc /newroot/proc && mount --move /sys /newroot/sys || { echo 'Mount handoff failed; reboot required'; while :; do sleep 30; done; }
+          exec switch_root /newroot /usr/lib/systemd/systemd --unit=mido-probe.target
+          EOF
+          chmod 755 ramroot/init
+          sh -n ramroot/init
+          (cd ramroot; find . -print0 | cpio --null -o -H newc --owner=0:0) | gzip -9 > userspace.cpio.gz
+      - name: Package candidate boot image
+        run: |
+          mkdir out
+          cat alpha/vmlinuz alpha/msm8953-xiaomi-mido.dtb > kernel-dtb
+          python3 - <<'PY'
+          import struct, hashlib, pathlib, gzip
+          kernel = pathlib.Path("kernel-dtb").read_bytes()
+          ramdisk = pathlib.Path("diagnostic.cpio.gz").read_bytes()
+          assert gzip.decompress(ramdisk).startswith(b"070701")
+          page = 4096
+          cmd = b"rdinit=/init console=tty0 loglevel=8 ignore_loglevel lk2nd.pass-ramoops=zap"
+          ident = hashlib.sha1()
+          for data in (kernel, ramdisk, b""):
+              ident.update(data)
+              ident.update(struct.pack("<I", len(data)))
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v90", cmd, ident.digest(), b"")
+          def padded(data):
+              return data + bytes((-len(data)) % page)
+          image = padded(header) + padded(kernel) + padded(ramdisk)
+          target = pathlib.Path("out/mido-ramboot.img")
+          target.write_bytes(image)
+          check = target.read_bytes()
+          magic, ks, ka, rs, ra, ss, sa, ta, ps, version, osver = struct.unpack_from("<8s10I", check)
+          assert magic == b"ANDROID!" and version == 0 and ps == page
+          assert ks == len(kernel) and rs == len(ramdisk) and ss == 0
+          offset = page + len(padded(kernel))
+          assert check[page:page+ks] == kernel
+          assert check[offset:offset+rs] == ramdisk
+          assert len(check) == offset + len(padded(ramdisk))
+          print("Android boot v0 layout verified:", len(check), "bytes")
+          PY
+          python3 - <<'PY'
+          import struct, hashlib, pathlib, gzip
+          kernel = pathlib.Path("kernel-dtb").read_bytes()
+          ramdisk = pathlib.Path("userspace.cpio.gz").read_bytes()
+          assert gzip.decompress(ramdisk).startswith(b"070701")
+          page = 4096
+          cmd = b"rdinit=/init console=tty0 loglevel=7 lk2nd.pass-ramoops=zap systemd.unit=mido-probe.target"
+          h = hashlib.sha1()
+          for data in (kernel, ramdisk, b""):
+              h.update(data)
+              h.update(struct.pack("<I", len(data)))
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v91", cmd, h.digest(), b"")
+          def pad(x): return x + bytes((-len(x)) % page)
+          image = pad(header) + pad(kernel) + pad(ramdisk)
+          assert len(image) < 67108864
+          pathlib.Path("out/mido-userspace.img").write_bytes(image)
+          PY
+          test -s out/mido-ramboot.img
+          test "$(stat -c %s out/mido-ramboot.img)" -lt 67108864
+          (cd out; sha256sum mido-ramboot.img mido-userspace.img > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mido-ramboot-v911-userspace
           path: out/
           retention-days: 3
           if-no-files-found: error
