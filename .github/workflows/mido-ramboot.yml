@@ -45,7 +45,7 @@ jobs:
           # Resolve DRM, DSI and all packaged panel driver dependencies.
           display_modules='panel-xiaomi-tianma-nt35596'
           printf '%s\n' "$display_modules" > ramroot/display-modules.txt
-          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm msm simpledrm $display_modules; do
+          for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm msm simpledrm $display_modules edt_ft5x06 focaltech_fts evdev wcn36xx qcom_wcnss_pil qcom_wcnss_ctrl qcom_smd qcom_glink_smem; do
             modprobe -d "$stage" -S 7.1.3-msm8953 --show-depends "$m" > deps.txt 2>/dev/null || true
             while read -r action file rest; do
               [ "$action" = insmod ] || continue
@@ -98,6 +98,25 @@ jobs:
               esac
             done
           done
+          # Copy packaged Mido WCNSS and shared WLAN firmware, preserving paths.
+          # Do not include handset dumps, modem calibration or personal NV files.
+          for base in rootmnt/lib/firmware rootmnt/usr/lib/firmware; do
+            [ -d "$base" ] || continue
+            for dir in "$base"/qcom/msm8953/xiaomi/mido "$base"/wlan "$base"/qcom; do
+              [ -d "$dir" ] || continue
+              find "$dir" -maxdepth 3 \( -type f -o -type l \) \( -iname '*wcnss*' -o -iname 'wcn36*' -o -iname 'wlan.*' \) -print
+            done | sort -u | while IFS= read -r src; do
+              [ -f "$src" ] || continue
+              rel="${src#"$base"/}"
+              dest="ramroot/lib/firmware/$rel"
+              mkdir -p "$(dirname "$dest")"
+              case "$dest" in
+                *.xz) xz -dc "$src" > "${dest%.xz}" ;;
+                *.zst) zstd -dc "$src" > "${dest%.zst}" ;;
+                *) cp -L "$src" "$dest" ;;
+              esac
+            done
+          done
           find ramroot/lib/firmware -type f -print
           if [ ! -s ramroot/lib/firmware/qcom/msm8953/xiaomi/mido/a506_zap.mdt ]; then
             echo '::warning::Mido ZAP firmware absent from verified rootfs'
@@ -115,10 +134,10 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V7.1: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V8: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V7.1: $*" > /dev/kmsg; }
+          log() { echo "<5>MIDO V8: $*" > /dev/kmsg; }
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
             modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
           done
@@ -168,12 +187,12 @@ jobs:
               while true; do
                 (
                 stty -F /dev/ttyGS0 raw -echo -hupcl clocal 2>/dev/null || true
-                printf 'MIDO V7.1 READY - type help\n'
+                printf 'MIDO V8 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb wifi storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start storage mounts modules log' ;;
                     ping) echo PONG ;;
                     info) uname -a; cat /proc/cmdline ;;
                     uptime) cat /proc/uptime ;;
@@ -211,6 +230,39 @@ jobs:
                       for f in /sys/class/udc/*/state /sys/class/usb_role/*/role; do
                         [ -f "$f" ] && { printf '%s: ' "$f"; cat "$f"; }
                       done ;;
+                    input)
+                      cat /proc/bus/input/devices
+                      ls -l /dev/input
+                      for f in /sys/bus/i2c/devices/*/modalias; do
+                        [ -f "$f" ] && { printf '%s: ' "$f"; cat "$f"; }
+                      done
+                      dmesg | grep -iE 'touch|focal|ft5|edt|input:' | tail -n 80 ;;
+                    input-start)
+                      for m in evdev edt_ft5x06 focaltech_fts; do
+                        modprobe "$m" 2>&1 || true
+                      done
+                      sleep 2
+                      cat /proc/bus/input/devices
+                      ls -l /dev/input ;;
+                    input-test)
+                      echo 'Touch screen now; sample up to 8 seconds per touchscreen event device.'
+                      for e in /sys/class/input/event*; do
+                        [ -f "$e/device/name" ] || continue
+                        name="$(cat "$e/device/name")"
+                        case "$name" in
+                          *[Tt]ouch*|*[Ff]ocal*|*FT5*|*ft5*|*EDT*|*edt*)
+                            echo "$name /dev/input/${e##*/}"
+                            timeout 8 dd if="/dev/input/${e##*/}" bs=24 count=12 2>/dev/null | hexdump -C ;;
+                        esac
+                      done ;;
+                    wifi-start)
+                      echo 'Probe packaged WLAN drivers; no network association or modem writes'
+                      for m in qcom_wcnss_pil qcom_wcnss_ctrl wcn36xx; do
+                        modprobe "$m" 2>&1 || true
+                      done
+                      sleep 5
+                      ls -l /sys/class/net /sys/class/ieee80211
+                      dmesg | grep -iE 'wcnss|wcn36|wlan|wifi|remoteproc|firmware' | tail -n 100 ;;
                     wifi) ls -l /sys/class/net /sys/class/ieee80211; dmesg | grep -iE 'wcnss|wlan|wifi|firmware' | tail -n 80 ;;
                     storage) cat /proc/partitions ;;
                     mounts) cat /proc/mounts ;;
@@ -272,7 +324,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v71", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v8", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -293,7 +345,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v71-usb
+          name: mido-ramboot-v8-hardware
           path: out/
           retention-days: 3
           if-no-files-found: error
