@@ -152,10 +152,10 @@ jobs:
           /bin/busybox mount -t devtmpfs devtmpfs /dev
           /bin/busybox mount -t proc proc /proc
           /bin/busybox mount -t sysfs sysfs /sys
-          echo '<5>MIDO RAM BOOT V8.1: init reached' > /dev/kmsg
+          echo '<5>MIDO RAM BOOT V8.2: init reached' > /dev/kmsg
           export PATH=/bin
           /bin/busybox --install -s /bin
-          log() { echo "<5>MIDO V8.1: $*" > /dev/kmsg; }
+          log() { echo "<5>MIDO V8.2: $*" > /dev/kmsg; }
           for m in phy_qcom_qusb2 dwc3 dwc3_qcom dwc3_qcom_legacy qcom_pmi8998_charger libcomposite usb_f_acm; do
             modprobe "$m" >/dev/kmsg 2>&1 || log "module $m unavailable or builtin"
           done
@@ -205,12 +205,12 @@ jobs:
               while true; do
                 (
                 stty -F /dev/ttyGS0 raw -echo -hupcl clocal 2>/dev/null || true
-                printf 'MIDO V8.1 READY - type help\n'
+                printf 'MIDO V8.2 READY - type help\n'
                 while IFS= read -r cmd; do
                   cmd="$(printf '%s' "$cmd" | tr -d '\r')"
                   printf 'BEGIN %s\n' "$cmd"
                   case "$cmd" in
-                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info storage mounts modules log' ;;
+                    help) echo 'help ping info uptime memory display display-candidates display-start gpu usb input input-start input-test wifi wifi-start wifi-detail otg-info otg-test otg-result storage mounts modules log' ;;
                     ping) echo PONG ;;
                     info) uname -a; cat /proc/cmdline ;;
                     uptime) cat /proc/uptime ;;
@@ -289,6 +289,52 @@ jobs:
                         [ -f "$f" ] && { printf '%s: ' "$f"; cat "$f"; }
                       done
                       dmesg | grep -iE 'qrtr|qmi|smd|rpmsg|wcnss|wcn36|wlan|regulatory|remoteproc' | tail -n 100 ;;
+                    otg-test)
+                      if [ -e /tmp-otg-running ]; then
+                        echo 'OTG test already active'
+                      else
+                        touch /tmp-otg-running
+                        echo 'Unplug laptop cable now; attach OTG mouse after 10 seconds. Test runs for roughly 30-60 seconds, then restores USB diagnostic mode.'
+                        (
+                          sleep 10
+                          for m in evdev hid_generic usbhid xhci_hcd xhci_plat_hcd usb_storage uas sd_mod; do
+                            modprobe "$m" 2>/dev/null || true
+                          done
+                          role=/sys/class/usb_role/7000000.usb-role-switch/role
+                          udc=/sys/kernel/config/usb_gadget/mido/UDC
+                          echo 'MIDO OTG TEST: connect mouse and move/click' > /dev/console
+                          echo '' > "$udc"
+                          if echo host > "$role"; then
+                            log 'OTG host requested'
+                            for i in $(seq 1 6); do
+                              echo "OTG test sample $i/6; role=$(cat "$role")" > /dev/console
+                              cat /proc/bus/input/devices > /dev/console
+                              cat /proc/bus/input/devices >> /otg-result.txt
+                              for e in /sys/class/input/event*; do
+                                [ -f "$e/device/capabilities/rel" ] || continue
+                                rel="$(cat "$e/device/capabilities/rel")"
+                                [ "$rel" != 0 ] || continue
+                                echo "Relative input: $(cat "$e/device/name")" > /dev/console
+                                timeout 3 dd if="/dev/input/${e##*/}" bs=24 count=4 2>/dev/null | hexdump -C > /otg-events.txt
+                                cat /otg-events.txt > /dev/console
+                                cat /otg-events.txt >> /otg-result.txt
+                              done
+                              sleep 4
+                            done
+                          else
+                            log 'OTG host role request failed'
+                            echo 'OTG host role request failed' > /dev/console
+                          fi
+                          echo 'OTG test finished. Unplug OTG and reconnect laptop.' > /dev/console
+                          sleep 10
+                          echo device > "$role" || log 'USB device restore failed'
+                          echo 7000000.usb > "$udc" || log 'ACM rebind failed'
+                          rm -f /tmp-otg-running
+                        ) </dev/null >/dev/kmsg 2>&1 &
+                      fi ;;
+                    otg-result)
+                      cat /otg-result.txt 2>/dev/null || echo 'No OTG sample yet'
+                      dmesg | grep -iE 'OTG|xhci|usb|hid' | tail -n 80 ;;
                     otg-info)
                       echo 'USB host/HID candidate modules; role unchanged'
                       find /lib/modules -type f | grep -E 'xhci|usbhid|hid-generic|usb-storage|uas\.ko|sd_mod'
@@ -357,7 +403,7 @@ jobs:
           for data in (kernel, ramdisk, b""):
               ident.update(data)
               ident.update(struct.pack("<I", len(data)))
-          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v81", cmd, ident.digest(), b"")
+          header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x10008000, len(ramdisk), 0x11000000, 0, 0x10f00000, 0x10000100, page, 0, 0, b"mido-ramboot-v82", cmd, ident.digest(), b"")
           def padded(data):
               return data + bytes((-len(data)) % page)
           image = padded(header) + padded(kernel) + padded(ramdisk)
@@ -378,7 +424,7 @@ jobs:
           (cd out; sha256sum mido-ramboot.img > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-ramboot-v81-wifi
+          name: mido-ramboot-v82-otg
           path: out/
           retention-days: 3
           if-no-files-found: error
