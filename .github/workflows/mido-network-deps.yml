@@ -15,7 +15,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get install -y qemu-user-static binfmt-support xz-utils unzip
+          sudo apt-get install -y qemu-user-static binfmt-support xz-utils unzip rsync
           sudo update-binfmts --enable qemu-aarch64
       - name: Retrieve exact verified RootFS
         env:
@@ -44,13 +44,28 @@ jobs:
           sudo cat rootmnt/etc/apk/repositories
           sudo chroot rootmnt /sbin/apk update
           sudo chroot rootmnt /sbin/apk fetch --recursive --output /tmp/mido-apks wpa_supplicant openssh-server openssh-keygen iw
+          sudo mkdir -p baseline
+          sudo rsync -a --exclude=/dev --exclude=/proc --exclude=/sys --exclude=/run --exclude=/tmp rootmnt/ baseline/
           sudo chroot rootmnt /bin/sh -ec 'apk add --no-scripts wpa_supplicant openssh-server openssh-keygen iw; command -v wpa_supplicant; command -v wpa_cli; command -v sshd; command -v ssh-keygen; command -v iw; wpa_supplicant -v; sshd -V'
+          # Export only changed executable/library files, not accounts, keys or configuration.
+          sudo mkdir -p delta
+          for d in usr/bin usr/sbin usr/lib usr/libexec bin sbin lib; do
+            [ -d "rootmnt/$d" ] && [ ! -L "rootmnt/$d" ] || continue
+            sudo mkdir -p "delta/$d"
+            sudo rsync -a --checksum --compare-dest="$PWD/baseline/$d" --exclude=modules/ --exclude=firmware/ --exclude=apk/ --exclude=systemd/ --exclude=udev/ "rootmnt/$d/" "delta/$d/"
+          done
+          sudo tar -C delta -czf out/network-overlay.tar.gz .
+          sudo tar -tzf out/network-overlay.tar.gz > out/overlay-files.txt
+          # Reapply the exact payload to a clean copy and verify executables.
+          sudo tar -C baseline -xzf out/network-overlay.tar.gz
+          sudo chroot baseline /bin/sh -ec 'wpa_supplicant -v; sshd -V; command -v wpa_cli; command -v ssh-keygen; command -v iw'
+          
           sudo cp rootmnt/tmp/mido-apks/*.apk out/
           sudo chown -R "$(id -u):$(id -g)" out
-          (cd out; sha256sum *.apk > SHA256SUMS)
+          (cd out; sha256sum *.apk network-overlay.tar.gz overlay-files.txt > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: mido-v941-network-deps
+          name: mido-v943-network-overlay
           path: out/
           retention-days: 3
           if-no-files-found: error
