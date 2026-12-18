@@ -26,10 +26,15 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y clang lld llvm libclang-dev pkg-config ninja-build file qemu-user
-          mkdir sysroot
+          mkdir -p sysroot/etc/apk/keys
+          arm=$(docker create --platform linux/arm64 alpine:edge)
+          docker cp -L "$arm:/etc/apk/keys/." sysroot/etc/apk/keys/
+          docker rm "$arm"
           docker run --rm -v "$PWD/sysroot:/target" alpine:edge sh -ec '
             mkdir -p /target/etc/apk
-            cp -r /etc/apk/keys /etc/apk/repositories /target/etc/apk/
+            cp /etc/apk/repositories /target/etc/apk/
+            cp -L /etc/apk/keys/*.pub /target/etc/apk/keys/
+            ls /target/etc/apk/keys/
             apk --arch aarch64 --root /target --initdb --no-scripts --no-cache add \
               musl-dev gcc g++ libgcc libstdc++-dev wayland-dev mesa-dev libxkbcommon-dev \
               fontconfig-dev freetype-dev gstreamer-dev gst-plugins-base-dev libdrm-dev \
