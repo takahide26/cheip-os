@@ -30,7 +30,7 @@ jobs:
           arm=$(docker create --platform linux/arm64 alpine:edge)
           docker cp -L "$arm:/etc/apk/keys/." sysroot/etc/apk/keys/
           docker rm "$arm"
-          docker run --rm -v "$PWD/sysroot:/target" alpine:edge sh -ec '
+          docker run --pull=always --platform linux/amd64 --rm -v "$PWD/sysroot:/target" alpine:edge sh -ec '
             mkdir -p /target/etc/apk
             cp /etc/apk/repositories /target/etc/apk/
             cp -L /etc/apk/keys/*.pub /target/etc/apk/keys/
