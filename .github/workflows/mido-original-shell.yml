@@ -1,0 +1,83 @@
+name: Mido original Cheip Shell
+on:
+  push:
+    branches: [mido-dev]
+    paths: ['.github/workflows/mido-original-shell.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CHEIP_ARCH: aarch64
+      CHEIP_FEATURES: desktop
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Alpine aarch64 sysroot with signed packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld llvm libclang-dev pkg-config ninja-build file qemu-user
+          mkdir sysroot
+          docker run --rm -v "$PWD/sysroot:/target" alpine:edge sh -ec '
+            mkdir -p /target/etc/apk
+            cp -r /etc/apk/keys /etc/apk/repositories /target/etc/apk/
+            apk --arch aarch64 --root /target --initdb --no-scripts --no-cache add \
+              musl-dev gcc g++ libgcc libstdc++-dev wayland-dev mesa-dev libxkbcommon-dev \
+              fontconfig-dev freetype-dev gstreamer-dev gst-plugins-base-dev libdrm-dev \
+              libx11-dev libxcb-dev libxcursor-dev libxi-dev libxrandr-dev
+          '
+          sudo chown -R "$(id -u):$(id -g)" sysroot
+          file sysroot/usr/lib/libgstreamer-1.0.so* | grep 'ARM aarch64'
+          rustup target add aarch64-unknown-linux-musl
+          rustc -Vv
+      - name: Compile fork shell with its desktop feature for Cortex-A53
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/lib
+          sh scripts/cross-shell.sh sysroot bundle/cheip-shell strip
+          git diff --exit-code -- shell/src shell/ui
+          file bundle/cheip-shell | grep 'ARM aarch64'
+          readelf -l bundle/cheip-shell | grep 'ld-musl-aarch64'
+          cp RELEASE bundle/
+          git rev-parse HEAD > bundle/COMMIT
+          cp shell/Cargo.lock bundle/
+      - name: Collect linked libraries and verify loading under QEMU
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, shutil, subprocess
+          root = pathlib.Path("sysroot").resolve()
+          out = pathlib.Path("bundle/lib")
+          todo = [pathlib.Path("bundle/cheip-shell")]
+          while todo:
+              obj = todo.pop()
+              deps = subprocess.check_output(["readelf","-d",str(obj)],text=True)
+              for name in re.findall(r"NEEDED.*?\[(.*?)\]",deps):
+                  if name.startswith(("libc.musl-","ld-musl-")) or (out/name).exists():
+                      continue
+                  assert name == pathlib.Path(name).name
+                  src = next((root/d/name for d in ["usr/lib","lib"] if (root/d/name).is_file()),None)
+                  if not src or not src.resolve().is_relative_to(root):
+                      raise SystemExit("Unresolved target library: "+name)
+                  shutil.copyfile(src,out/name)
+                  todo.append(out/name)
+          PY
+          qemu-aarch64 sysroot/lib/ld-musl-aarch64.so.1 --library-path "$PWD/bundle/lib" --list "$PWD/bundle/cheip-shell" | tee bundle/loader.txt
+          cd bundle
+          sha256sum cheip-shell lib/* RELEASE COMMIT Cargo.lock loader.txt > SHA256SUMS
+          du -sh .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mido-original-shell-aarch64
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 14
