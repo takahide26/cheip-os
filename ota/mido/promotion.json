@@ -1,0 +1,5 @@
+{
+  "run_id": 51007259104,
+  "channel": "test",
+  "notes": "First signed OTA smoke test; native baseline tested on Mido, version 0.6.43 not yet hardware-tested"
+}
