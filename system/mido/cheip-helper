@@ -1,0 +1,216 @@
+#!/usr/bin/python3
+"""Mido-only native shell OTA. Run as root via a narrowly scoped doas rule."""
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+OPT = pathlib.Path("/opt")
+ORIGINAL = OPT / "cheip-native"
+VERSIONS = OPT / "cheip-native-versions"
+CURRENT = OPT / "cheip-native-current"
+PREVIOUS = OPT / "cheip-native-previous"
+KEY = pathlib.Path("/etc/cheip/mido-ota.rsa.pub")
+BASE = "https://github.com/takahide26/cheip-os/releases/download"
+MANIFEST = BASE + "/mido-ota-test/manifest.json"
+PROGRESS = pathlib.Path("/run/cheip-update-progress")
+MAX_ZIP = 150 * 1024 * 1024
+MAX_EXPANDED = 512 * 1024 * 1024
+VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+HASH_RE = re.compile(r"[0-9a-f]{64}")
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+META = {"RELEASE", "COMMIT", "DEVICE", "BACKENDS", "CHANNEL", "Cargo.lock", "loader.txt", "SHA256SUMS", "cheip-shell"}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def version(s):
+    require(isinstance(s, str) and VERSION_RE.fullmatch(s), "invalid version")
+    return tuple(map(int, s.split(".")))
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def replace_link(link, target):
+    with tempfile.TemporaryDirectory(prefix=".ota-link-", dir=link.parent) as d:
+        tmp = pathlib.Path(d) / "link"
+        tmp.symlink_to(target)
+        os.replace(tmp, link)
+    sync_dir(link.parent)
+
+
+def progress(n, total):
+    with tempfile.NamedTemporaryFile(prefix=".cheip-progress-", dir="/run", delete=False) as f:
+        tmp = pathlib.Path(f.name)
+        f.write(f"{n}/{total}\n".encode())
+        os.fchmod(f.fileno(), 0o644)
+    os.replace(tmp, PROGRESS)
+
+
+def fetch(url, dest, limit, expected=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "Cheip-Mido-OTA/1"})
+    size = 0
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=45, context=ssl.create_default_context()) as r, dest.open("wb") as f:
+        require(r.geturl().startswith("https://"), "non-HTTPS redirect")
+        while True:
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            require(size <= limit, "download exceeds limit")
+            digest.update(chunk)
+            f.write(chunk)
+            if expected:
+                progress(size, expected)
+        f.flush()
+        os.fsync(f.fileno())
+    if expected:
+        require(size == expected, "download size mismatch")
+    return digest.hexdigest()
+
+
+def trusted_target(link):
+    require(link.is_symlink(), f"{link.name} must be a symlink")
+    p = link.resolve(strict=True)
+    require(p == ORIGINAL or p.parent == VERSIONS, "unexpected shell directory")
+    require(p.is_dir() and (p / "cheip-shell").is_file(), "invalid shell directory")
+    return p
+
+
+def unpack(archive, dest):
+    seen = set()
+    total = 0
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            name = info.filename
+            if info.is_dir():
+                require(name == "lib/", "unexpected directory in archive")
+                continue
+            require(name in META or re.fullmatch(r"lib/[A-Za-z0-9_.+-]+", name), "unexpected archive path")
+            require(name not in seen and not name.endswith("/.") and not name.endswith("/.."), "duplicate or invalid archive path")
+            mode = stat.S_IFMT(info.external_attr >> 16)
+            require(mode in (0, stat.S_IFREG), "non-regular archive member")
+            seen.add(name)
+            total += info.file_size
+            require(total <= MAX_EXPANDED, "archive too large")
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as f, path.open("xb") as out:
+                shutil.copyfileobj(f, out)
+                out.flush()
+                os.fsync(out.fileno())
+            path.chmod(0o755 if name == "cheip-shell" else 0o644)
+    require(META <= seen and any(n.startswith("lib/") for n in seen), "incomplete bundle")
+    expected = {}
+    for line in (dest / "SHA256SUMS").read_text().splitlines():
+        digest, sep, name = line.partition("  ")
+        require(sep and HASH_RE.fullmatch(digest) and name in seen and name != "SHA256SUMS" and name not in expected, "invalid bundle checksum")
+        expected[name] = digest
+    require(set(expected) == seen - {"SHA256SUMS"}, "incomplete checksum list")
+    for name, digest in expected.items():
+        h = hashlib.sha256()
+        with (dest / name).open("rb") as f:
+            for block in iter(lambda: f.read(65536), b""):
+                h.update(block)
+        require(h.hexdigest() == digest, f"checksum mismatch: {name}")
+    with (dest / "cheip-shell").open("rb") as f:
+        hdr = f.read(20)
+    require(len(hdr) == 20 and hdr[:6] == b"\x7fELF\x02\x01" and int.from_bytes(hdr[18:20], "little") == 183, "not aarch64 ELF")
+    return seen
+
+
+def install():
+    require(pathlib.Path("/etc/cheip-native.enabled").is_file(), "native mode not enabled")
+    compat = pathlib.Path("/proc/device-tree/compatible").read_bytes().split(b"\x00")
+    require(b"xiaomi,mido" in compat, "not Xiaomi Mido")
+    require(KEY.is_file() and not KEY.is_symlink(), "OTA public key not installed")
+    require(KEY.stat().st_uid == 0 and not KEY.stat().st_mode & 0o022, "unsafe OTA public key permissions")
+    old = trusted_target(CURRENT)
+    cur = version((old / "RELEASE").read_text().strip())
+    VERSIONS.mkdir(mode=0o755, exist_ok=True)
+    require(VERSIONS.is_dir() and not VERSIONS.is_symlink(), "invalid versions directory")
+    require(shutil.disk_usage(VERSIONS).free > MAX_EXPANDED + MAX_ZIP + 64 * 1024 * 1024, "insufficient system storage")
+    progress(0, 1)
+    with tempfile.TemporaryDirectory(prefix=".ota-", dir=VERSIONS) as tmp:
+        t = pathlib.Path(tmp)
+        mf, sig, archive = t / "manifest.json", t / "manifest.json.sig", t / "bundle.zip"
+        fetch(MANIFEST, mf, 65536)
+        fetch(MANIFEST + ".sig", sig, 8192)
+        subprocess.run(["/usr/bin/openssl", "dgst", "-sha256", "-verify", str(KEY), "-signature", str(sig), str(mf)], check=True)
+        m = json.loads(mf.read_text())
+        require(m["device"] == "xiaomi-mido" and m["arch"] == "aarch64" and m["backend"] == "linuxkms-femtovg" and m["channel"] == "test" and m["kind"] == "system", "wrong OTA channel/device/backend")
+        v = m["version"]
+        require(version(v) > cur, "update not newer than installed shell")
+        commit = m["commit"]
+        require(isinstance(commit, str) and COMMIT_RE.fullmatch(commit), "invalid commit")
+        size = m["size"]
+        require(type(size) is int and 0 < size <= MAX_ZIP, "invalid archive size")
+        require(isinstance(m["sha256"], str) and HASH_RE.fullmatch(m["sha256"]), "invalid archive hash")
+        url = f"{BASE}/mido-v{v}/mido-native-shell-aarch64.zip"
+        require(m["url"] == url, "unexpected archive URL")
+        require(fetch(url, archive, size, size) == m["sha256"], "signed archive hash mismatch")
+        stage = t / "shell"
+        stage.mkdir(mode=0o755)
+        unpack(archive, stage)
+        require((stage / "RELEASE").read_text().strip() == v, "version mismatch")
+        require((stage / "COMMIT").read_text().strip() == commit, "commit mismatch")
+        require((stage / "DEVICE").read_text().strip() == "xiaomi-mido", "wrong device bundle")
+        require("linuxkms-femtovg" in (stage / "BACKENDS").read_text().splitlines(), "wrong backend")
+        final = VERSIONS / f"{v}-{commit}"
+        require(not final.exists(), "version already staged")
+        os.rename(stage, final)
+        sync_dir(final / "lib")
+        sync_dir(final)
+        sync_dir(VERSIONS)
+        replace_link(PREVIOUS, old)
+        replace_link(CURRENT, final)
+    progress(1, 1)
+    print("MIDO OTA PASS: signed native shell staged; restart to finish")
+
+
+def rollback():
+    old = trusted_target(PREVIOUS)
+    current = trusted_target(CURRENT)
+    require(old != current, "no distinct previous version")
+    replace_link(CURRENT, old)
+    print("MIDO OTA ROLLBACK PASS: restart cheip-native or reboot")
+
+
+def main():
+    require(os.geteuid() == 0, "root required")
+    require(len(sys.argv) == 2 and sys.argv[1] in ("update", "rollback"), "unsupported command")
+    fd = os.open("/run/cheip-mido-ota.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if sys.argv[1] == "update":
+            install()
+        else:
+            rollback()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print("MIDO OTA FAILED:", exc, file=sys.stderr)
+        sys.exit(1)
