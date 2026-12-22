@@ -198,14 +198,17 @@ def rollback():
 
 def main():
     require(os.geteuid() == 0, "root required")
-    require(len(sys.argv) == 2 and sys.argv[1] in ("update", "rollback"), "unsupported command")
+    args = sys.argv[1:]
+    require(args in (["update"], ["rollback"], ["power", "reboot"]), "unsupported command")
     fd = os.open("/run/cheip-mido-ota.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if sys.argv[1] == "update":
+        if args == ["update"]:
             install()
-        else:
+        elif args == ["rollback"]:
             rollback()
+        else:
+            subprocess.run(["/usr/bin/systemctl", "reboot"], check=True)
 
 
 if __name__ == "__main__":
