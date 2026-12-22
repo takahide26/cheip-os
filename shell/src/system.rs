@@ -373,6 +373,8 @@ pub struct PowerInfo {
     pub mah: Option<f64>,
     /// average current in mA over the last minutes, positive = draining
     pub ma: Option<f64>,
+    /// Net electrical power flowing into the battery, not USB input watts.
+    pub charge_watts: Option<f64>,
     pub capacity_mah: f64,
     pub health: Option<i32>,
     pub cycles: Option<f64>,
@@ -432,6 +434,17 @@ pub fn power_info() -> PowerInfo {
         // Linux power_supply reports charge_full_design in microamp-hours.
         // This is design capacity, not measured health or charge remaining.
         if crate::keys::is_mido() {
+            // On the Mido qcom-battery driver the measured charging current
+            // is positive, in microamps; voltage_now is in microvolts.
+            // Only show a measured value while the battery reports Charging.
+            if d.file_name().and_then(|n| n.to_str()) == Some("qcom-battery")
+                && read_trim(d.join("status")).as_deref() == Some("Charging")
+            {
+                info.charge_watts = num("voltage_now").zip(num("current_now"))
+                    .filter(|(uv, ua)| uv.is_finite() && ua.is_finite() && *uv > 0.0 && *ua >= 0.0)
+                    .map(|(uv, ua)| uv * ua / 1_000_000_000_000.0)
+                    .filter(|w| w.is_finite());
+            }
             if let Some(design) = num("charge_full_design").filter(|v| v.is_finite() && *v > 0.0) {
                 info.capacity_mah = design / 1000.0;
             }
