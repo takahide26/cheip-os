@@ -58,7 +58,7 @@ pub fn roll_deg() -> Option<f32> {
 }
 
 /// How the phone is held, from one reading: None when flat or unsure
-fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
+fn orientation(x: f32, y: f32, z: f32, mido: bool) -> Option<u32> {
     let (ax, ay) = (x.abs(), y.abs());
     // flat on the table: nothing to decide
     if ax.max(ay) < z.abs() * 0.55 {
@@ -66,7 +66,10 @@ fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
     }
     if ax > ay * 1.6 {
         // left and right were swapped on the Lumia 735: x > 0 is the top to the left
-        return Some(if x > 0.0 { 270 } else { 90 });
+        // Mido's LSM6DS3 has no mount matrix and reports positive X
+        // with the top of the phone pointing left (measured on hardware).
+        // Its panel needs the opposite landscape turn from the Lumia.
+        return Some(if (x > 0.0) ^ mido { 270 } else { 90 });
     }
     if ay > ax * 1.6 {
         // upside down stays upright, like Android
@@ -166,7 +169,8 @@ fn start_sensor() {
             std::thread::sleep(std::time::Duration::from_secs(1));
         };
         let m = mount_matrix(&dir);
-        eprintln!("rotate: accelerometer at {}, mount {:?}", dir.display(), m);
+        let mido = crate::keys::is_mido();
+        eprintln!("rotate: accelerometer at {}, mount {:?}, mido={mido}", dir.display(), m);
         let (mut last, mut same) = (None, 0);
         let mut logged = 0;
         while RUNNING.load(Ordering::SeqCst) {
@@ -180,7 +184,7 @@ fn start_sensor() {
             let x = m[0][0] * rx + m[0][1] * ry + m[0][2] * rz;
             let y = m[1][0] * rx + m[1][1] * ry + m[1][2] * rz;
             let z = m[2][0] * rx + m[2][1] * ry + m[2][2] * rz;
-            let o = orientation(x, y, z);
+            let o = orientation(x, y, z, mido);
             if logged < 5 && o.is_some() && o != last {
                 eprintln!("rotate: x {x} y {y} z {z} -> {o:?}");
                 logged += 1;
@@ -325,5 +329,18 @@ pub fn apply(ui: &AppWindow, on: bool) {
     });
     if !on {
         turn(ui, 0);
+    }
+}
+
+#[cfg(test)]
+mod mido_tests {
+    use super::orientation;
+    #[test]
+    fn measured_mido_poses() {
+        assert_eq!(orientation(523.0, -15187.0, -4797.0, true), Some(0));
+        assert_eq!(orientation(16137.0, 1177.0, 708.0, true), Some(90));
+        assert_eq!(orientation(-16083.0, 449.0, -2276.0, true), Some(270));
+        assert_eq!(orientation(0.0, 0.0, 16000.0, true), None);
+        assert_eq!(orientation(16137.0, 1177.0, 708.0, false), Some(270));
     }
 }
