@@ -18,6 +18,16 @@ pub enum Key {
     Recents,
 }
 
+/// This fork's Mido uses separate GPIO/PMIC keys without reliable EV_KEY repeat.
+pub(crate) fn is_mido() -> bool {
+    std::fs::read("/proc/device-tree/compatible")
+        .map(|v| v.split(|b| *b == 0).any(|s| s == b"xiaomi,mido"))
+        .unwrap_or(false)
+}
+
+const VOLUME_HOLD_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+const VOLUME_HOLD_PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Power held right now (the keys sit on two input devices: the combo for a
 /// screenshot needs both)
 static POWER_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -50,6 +60,7 @@ pub fn touch_activity() {
 pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
     use crate::evdev_lite::{enumerate, EV_KEY, KEY_APPSELECT, KEY_BACK, KEY_HOME, KEY_MENU, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
     touch_activity();
+    let software_repeat = is_mido();
     for mut dev in enumerate() {
         if !(dev.has_key(KEY_VOLUMEUP) || dev.has_key(KEY_VOLUMEDOWN) || dev.has_key(KEY_POWER) || dev.has_key(KEY_HOME) || dev.has_key(KEY_BACK) || dev.has_key(KEY_MENU) || dev.has_key(KEY_APPSELECT)) {
             // Touchscreen and the rest: only note that the user is there
@@ -64,69 +75,125 @@ pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
         let on_key = on_key.clone();
         // Power: short press on release, long press after 600 ms held
         let held = &POWER_HELD;
-        let _ = std::thread::Builder::new().name("keys".into()).spawn(move || loop {
-            let Ok(events) = dev.read_events() else { return };
-            for ev in events {
-                if ev.kind != EV_KEY {
-                    continue;
-                }
-                touch_activity();
-                if ev.code == KEY_POWER {
-                    use std::sync::atomic::Ordering::SeqCst;
-                    if ev.value == 1 {
-                        POWER_DOWN.store(true, SeqCst);
-                        let id = (held.fetch_add(1, SeqCst) + 1) & 0x7fff_ffff;
-                        held.store(id, SeqCst);
-                        if VOLDOWN_DOWN.load(SeqCst) {
-                            held.store(id | 0x8000_0000, SeqCst);
+        let _ = std::thread::Builder::new().name("keys".into()).spawn(move || {
+            use std::time::Instant;
+            // A deadline belongs to this device. Unplug/read failure drops it
+            // automatically; no detached timer can keep changing the volume.
+            let mut repeat = [None::<Instant>; 2];
+            loop {
+                let events = if software_repeat {
+                    // Block indefinitely until input if neither volume key is held.
+                    // While held, poll briefly so releases are processed before repeating.
+                    let timeout = if repeat.iter().any(Option::is_some) { 25 } else { -1 };
+                    match dev.wait_readable(timeout) {
+                        Ok(true) => match dev.read_events() { Ok(e) => e, Err(_) => return },
+                        Ok(false) => Vec::new(),
+                        Err(_) => return,
+                    }
+                } else {
+                    match dev.read_events() { Ok(e) => e, Err(_) => return }
+                };
+                for ev in events {
+                    // SYN_DROPPED: a release may have been lost. Fail safe
+                    // rather than continue changing volume indefinitely.
+                    if software_repeat && ev.kind == 0 && ev.code == 3 {
+                        if repeat[1].is_some() {
+                            VOLDOWN_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        repeat = [None; 2];
+                    }
+                    if ev.kind != EV_KEY {
+                        continue;
+                    }
+                    touch_activity();
+                    if ev.code == KEY_POWER {
+                        use std::sync::atomic::Ordering::SeqCst;
+                        if ev.value == 1 {
+                            POWER_DOWN.store(true, SeqCst);
+                            let id = (held.fetch_add(1, SeqCst) + 1) & 0x7fff_ffff;
+                            held.store(id, SeqCst);
+                            if VOLDOWN_DOWN.load(SeqCst) {
+                                held.store(id | 0x8000_0000, SeqCst);
+                                on_key(Key::Screenshot);
+                                continue;
+                            }
+                            let on_key = on_key.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(600));
+                                // Still the same press and not released: long press
+                                if held.compare_exchange(id, id | 0x8000_0000, SeqCst, SeqCst).is_ok() {
+                                    on_key(Key::PowerLong);
+                                }
+                            });
+                        } else if ev.value == 0 {
+                            POWER_DOWN.store(false, SeqCst);
+                            let v = held.load(SeqCst);
+                            if v & 0x8000_0000 == 0 {
+                                // Released before 600 ms: short press. Bump so the timer sees a new id
+                                held.store((v + 1) & 0x7fff_ffff, SeqCst);
+                                on_key(Key::Power);
+                            } else {
+                                held.store((v + 1) & 0x7fff_ffff, SeqCst);
+                            }
+                        }
+                        continue;
+                    }
+                    if software_repeat && matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) {
+                        let index = if ev.code == KEY_VOLUMEDOWN { 1 } else { 0 };
+                        match ev.value {
+                            0 => repeat[index] = None,
+                            1 => {
+                                // A screenshot consumes volume-down, not a repeat.
+                                repeat[index] = if index == 1 && POWER_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                                    None
+                                } else {
+                                    Some(Instant::now() + VOLUME_HOLD_DELAY)
+                                };
+                            }
+                            // Only our timer repeats on Mido: avoid double steps if
+                            // a kernel/keyboard also supplies value 2.
+                            2 => continue,
+                            _ => continue,
+                        }
+                    }
+                    if ev.code == KEY_VOLUMEDOWN {
+                        use std::sync::atomic::Ordering::SeqCst;
+                        VOLDOWN_DOWN.store(ev.value != 0, SeqCst);
+                        if ev.value == 1 && POWER_DOWN.load(SeqCst) {
+                            // the power press becomes part of the screenshot
+                            POWER_HELD.fetch_or(0x8000_0000, SeqCst);
                             on_key(Key::Screenshot);
                             continue;
                         }
-                        let on_key = on_key.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(600));
-                            // Still the same press and not released: long press
-                            if held.compare_exchange(id, id | 0x8000_0000, SeqCst, SeqCst).is_ok() {
-                                on_key(Key::PowerLong);
-                            }
-                        });
-                    } else if ev.value == 0 {
-                        POWER_DOWN.store(false, SeqCst);
-                        let v = held.load(SeqCst);
-                        if v & 0x8000_0000 == 0 {
-                            // Released before 600 ms: short press. Bump so the timer sees a new id
-                            held.store((v + 1) & 0x7fff_ffff, SeqCst);
-                            on_key(Key::Power);
-                        } else {
-                            held.store((v + 1) & 0x7fff_ffff, SeqCst);
+                        if ev.value == 2 && POWER_DOWN.load(SeqCst) {
+                            continue;
                         }
                     }
-                    continue;
-                }
-                if ev.code == KEY_VOLUMEDOWN {
-                    use std::sync::atomic::Ordering::SeqCst;
-                    VOLDOWN_DOWN.store(ev.value != 0, SeqCst);
-                    if ev.value == 1 && POWER_DOWN.load(SeqCst) {
-                        // the power press becomes part of the screenshot
-                        POWER_HELD.fetch_or(0x8000_0000, SeqCst);
-                        on_key(Key::Screenshot);
+                    // Solo la pressione (1) e la ripetizione (2), non il rilascio
+                    if ev.value == 0 {
                         continue;
                     }
-                    if ev.value == 2 && POWER_DOWN.load(SeqCst) {
-                        continue;
+                    match ev.code {
+                        KEY_VOLUMEUP => on_key(Key::VolumeUp),
+                        KEY_VOLUMEDOWN => on_key(Key::VolumeDown),
+                        KEY_HOME if ev.value == 1 => on_key(Key::Home),
+                        KEY_BACK if ev.value == 1 => on_key(Key::Back),
+                        KEY_MENU | KEY_APPSELECT if ev.value == 1 => on_key(Key::Recents),
+                        _ => {}
                     }
                 }
-                // Solo la pressione (1) e la ripetizione (2), non il rilascio
-                if ev.value == 0 {
-                    continue;
-                }
-                match ev.code {
-                    KEY_VOLUMEUP => on_key(Key::VolumeUp),
-                    KEY_VOLUMEDOWN => on_key(Key::VolumeDown),
-                    KEY_HOME if ev.value == 1 => on_key(Key::Home),
-                    KEY_BACK if ev.value == 1 => on_key(Key::Back),
-                    KEY_MENU | KEY_APPSELECT if ev.value == 1 => on_key(Key::Recents),
-                    _ => {}
+                if software_repeat {
+                    if POWER_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                        repeat[1] = None;
+                    }
+                    let now = Instant::now();
+                    for (index, deadline) in repeat.iter_mut().enumerate() {
+                        if deadline.is_some_and(|t| now >= t) {
+                            touch_activity();
+                            on_key(if index == 0 { Key::VolumeUp } else { Key::VolumeDown });
+                            *deadline = Some(now + VOLUME_HOLD_PERIOD);
+                        }
+                    }
                 }
             }
         });
