@@ -1695,6 +1695,11 @@ fn push_power(ui: &AppWindow, hw: &Hw) {
         _ => String::new(),
     };
     s.set_bat_time(time.into());
+    s.set_charge_power(if ch {
+        p.charge_watts.map(|w| format!("{w:.1} W")).unwrap_or_default().into()
+    } else {
+        "".into()
+    });
     s.set_bat_current(match p.ma {
         Some(ma) if ma < -5.0 => format!("Charging at {:.0} mA", -ma),
         Some(ma) => format!("Using {:.0} mA", ma.max(0.0)),
