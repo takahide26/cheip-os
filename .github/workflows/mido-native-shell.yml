@@ -2,7 +2,7 @@ name: Mido native Cheip Shell (DRM/KMS candidate)
 on:
   push:
     branches: [mido-dev]
-    paths: ['.github/workflows/mido-native-shell.yml']
+    paths: ['.github/workflows/mido-native-shell.yml', 'RELEASE']
   workflow_dispatch:
 permissions:
   contents: read
