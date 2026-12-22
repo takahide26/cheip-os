@@ -19,6 +19,18 @@ fn class_dirs(class: &str) -> Vec<PathBuf> {
 
 /// (percentuale, in carica)
 pub fn battery() -> Option<(i32, bool)> {
+    if crate::keys::is_mido() {
+        // Mido's qcom-battery exports the kernel's own percentage, even
+        // while charging. Never use the Lumia voltage/2220 mAh model here.
+        let d = Path::new("/sys/class/power_supply/qcom-battery");
+        let cap = read_trim(d.join("capacity"))
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|v| (0..=100).contains(v));
+        let charging = read_trim(d.join("status")).as_deref() == Some("Charging");
+        let plugged = charger_online();
+        return cap.map(|v| (v, plugged.unwrap_or(charging)))
+            .or_else(|| plugged.map(|on| (-1, on)));
+    }
     for d in class_dirs("power_supply") {
         if read_trim(d.join("type")).as_deref() == Some("Battery") {
             // smbb-bif on the Lumia is a Battery without capacity: fall through
@@ -417,6 +429,13 @@ pub fn power_info() -> PowerInfo {
             continue;
         }
         let num = |f: &str| read_trim(d.join(f)).and_then(|v| v.parse::<f64>().ok());
+        // Linux power_supply reports charge_full_design in microamp-hours.
+        // This is design capacity, not measured health or charge remaining.
+        if crate::keys::is_mido() {
+            if let Some(design) = num("charge_full_design").filter(|v| v.is_finite() && *v > 0.0) {
+                info.capacity_mah = design / 1000.0;
+            }
+        }
         if let (Some(full), Some(design)) = (num("charge_full").or(num("energy_full")), num("charge_full_design").or(num("energy_full_design"))) {
             if design > 0.0 {
                 info.health = Some(((full / design) * 100.0).round().clamp(1.0, 100.0) as i32);
