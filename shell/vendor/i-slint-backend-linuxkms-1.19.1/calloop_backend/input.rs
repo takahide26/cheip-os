@@ -24,6 +24,7 @@ use i_slint_core::lengths::logical_point_from_api;
 use i_slint_core::platform::{InternalEvent, PlatformError, PointerEventButton, WindowEvent};
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use input::LibinputInterface;
+use input::event::EventTrait;
 use input::event::keyboard::{KeyState, KeyboardEventTrait};
 use input::event::touch::{TouchEventPosition, TouchEventSlot, TouchEventTrait};
 use nix::sys::time::TimeValLike;
@@ -121,6 +122,8 @@ pub struct LibInputHandler<'a> {
     libinput: input::Libinput,
     token: Option<calloop::Token>,
     mouse_pos: Option<LogicalPosition>,
+    // Track pointer-capable devices, not USB interfaces/keyboard events.
+    pointer_devices: std::collections::HashSet<input::Device>,
     /// Last known position per touch slot. We must track positions because
     /// touch-up events from libinput do not include coordinates — only the slot
     /// identifier is available, so we replay the last known position.
@@ -149,6 +152,7 @@ impl<'a> LibInputHandler<'a> {
             libinput,
             token: Default::default(),
             mouse_pos: None,
+            pointer_devices: Default::default(),
             last_touch_positions: Default::default(),
             window,
             keystate: Default::default(),
@@ -270,6 +274,31 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
         };
 
         for event in &mut self.libinput {
+            // Device removal does not produce a window-leave event on KMS.
+            // Clear Slint's software cursor and hover/grab state only when
+            // the last pointer leaves; a keyboard removal must not hide it.
+            match &event {
+                input::Event::Device(input::event::device::DeviceEvent::Added(e)) => {
+                    let device = e.device();
+                    if device.has_capability(input::DeviceCapability::Pointer) {
+                        self.pointer_devices.insert(device);
+                    }
+                }
+                input::Event::Device(input::event::device::DeviceEvent::Removed(e)) => {
+                    if self.pointer_devices.remove(&e.device()) && self.pointer_devices.is_empty() {
+                        self.mouse_pos = None;
+                        window.dispatch_event_with_result(WindowEvent::PointerExited)
+                            .map_err(Self::Error::other)?;
+                        window.request_redraw();
+                    }
+                }
+                input::Event::Pointer(e) => {
+                    // Also recover bookkeeping if a device was already active
+                    // before the window received its initial add events.
+                    self.pointer_devices.insert(e.device());
+                }
+                _ => {}
+            }
             // Cheip OS: frame pacing goes to the full rate on any input
             if matches!(event, input::Event::Touch(_) | input::Event::Pointer(_) | input::Event::Keyboard(_)) {
                 crate::display::note_input();
