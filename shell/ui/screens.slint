@@ -499,6 +499,21 @@ export component LockScreen inherits Rectangle {
             Icon { d: Sys.lock-type == 0 ? Icons.lockopen : Icons.lock; size: 28px; tint: #ffffff; }
             lk := TouchArea { clicked => { root.unlock(); } }
         }
+        // Persistent charging status, separate from the brief plug-in animation.
+        // Keep it in the gap between the lock icon and unlock hint, including
+        // landscape, so it never covers the clock, media or notifications.
+        if Sys.charging: HorizontalLayout {
+            x: root.rx; y: root.height - 64px; width: root.rw; height: 20px;
+            alignment: center; spacing: 5px;
+            Icon { d: Icons.bolt-f; size: 14px; tint: Style.wp-ink; y: 3px; }
+            Text {
+                text: !Sys.has-battery ? @tr("Charging") : Sys.battery >= 100
+                    ? @tr("Charged") + " · " + Sys.battery + "%"
+                    : @tr("Charging · ") + Sys.battery + "%";
+                color: Style.wp-ink; font-family: Theme.body; font-size: 13px; font-weight: 600;
+                vertical-alignment: center; horizontal-stretch: 0;
+            }
+        }
         Text {
             x: root.rx; y: parent.height - 44px; width: root.rw;
             text: root.hint ? @tr("Unlock to open it") : @tr("Swipe up to unlock");
