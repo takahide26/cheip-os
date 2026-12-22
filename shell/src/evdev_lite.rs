@@ -87,6 +87,27 @@ impl Device {
         Self::has(&self.bits(EV_FF), FF_RUMBLE)
     }
 
+    /// Wait for event bytes without blocking a software key-repeat timer.
+    pub fn wait_readable(&self, timeout_ms: i32) -> std::io::Result<bool> {
+        let mut p = libc::pollfd {
+            fd: self.file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let n = unsafe { libc::poll(&mut p, 1, timeout_ms) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(err);
+        }
+        if p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(n > 0 && p.revents & libc::POLLIN != 0)
+    }
+
     /// Blocking read of the next batch of events.
     pub fn read_events(&mut self) -> std::io::Result<Vec<Event>> {
         let mut buf = [0u8; EVENT_SIZE * 32];
