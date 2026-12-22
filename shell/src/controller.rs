@@ -1242,7 +1242,9 @@ fn read_hw(last_ticks: &mut Option<u64>, secs: f32, waydroid_tick: bool, prev: &
     let android = android.unwrap_or((false, "Checking".into()));
     let mem_android = if android.0 { sys::android_memory().min(used) } else { 0 };
     Hw {
-        battery: smooth_battery(sys::battery()),
+        // Mido has a kernel capacity source. The Lumia voltage estimator's
+        // directional filter can lag or freeze a real charging percentage.
+        battery: if crate::keys::is_mido() { sys::battery() } else { smooth_battery(sys::battery()) },
         has_wifi: sys::has_wifi(),
         wifi_connected: sys::wifi_connected(),
         wifi_level: if sys::wifi_connected() { sys::wifi_level() } else { 0 },
