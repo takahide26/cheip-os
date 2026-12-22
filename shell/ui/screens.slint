@@ -507,9 +507,10 @@ export component LockScreen inherits Rectangle {
             alignment: center; spacing: 5px;
             Icon { d: Icons.bolt-f; size: 14px; tint: Style.wp-ink; y: 3px; }
             Text {
-                text: !Sys.has-battery ? @tr("Charging") : Sys.battery >= 100
+                text: (!Sys.has-battery ? @tr("Charging") : Sys.battery >= 100
                     ? @tr("Charged") + " · " + Sys.battery + "%"
-                    : @tr("Charging · ") + Sys.battery + "%";
+                    : @tr("Charging · ") + Sys.battery + "%")
+                    + (Sys.charge-power != "" ? " · " + Sys.charge-power : "");
                 color: Style.wp-ink; font-family: Theme.body; font-size: 13px; font-weight: 600;
                 vertical-alignment: center; horizontal-stretch: 0;
             }
