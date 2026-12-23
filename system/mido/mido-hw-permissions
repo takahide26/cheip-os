@@ -2,6 +2,25 @@
 # Mido native shell: grant only the groups used by the unprivileged system UI.
 # Run as root before cheip-native starts; no world-writable device nodes.
 set -eu
+
+# These modules are present in the tested msm8953 kernel. Some camera and
+# ambient-light devices are not automatically probed on the controlled boot
+# target. Optional hardware must never prevent the shell from starting.
+for m in ltrf216a i2c_qcom_cci qcom_camss s5k2xx; do
+    if ! modprobe "$m"; then
+        printf 'cheip-mido: optional module unavailable: %s\n' "$m" >&2
+    fi
+done
+
+# libcamera needs DMA buffers on the Mido kernel. Only expose the two known
+# heap nodes to the video group, not the entire device directory.
+for f in /dev/dma_heap/default_cma_region /dev/dma_heap/reserved; do
+    [ -c "$f" ] || continue
+    if ! chgrp video "$f" || ! chmod 0660 "$f"; then
+        printf 'cheip-mido: unable to grant camera DMA access: %s\n' "$f" >&2
+    fi
+done
+
 for f in /sys/class/backlight/backlight/brightness /sys/class/backlight/backlight/bl_power; do
     if [ -e "$f" ]; then
         chgrp video "$f"
