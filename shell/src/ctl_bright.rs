@@ -27,6 +27,11 @@ fn lux() -> Option<f32> {
 /// 0..1 from the light (lux) or the clock
 fn curve() -> f32 {
     if let Some(l) = lux() {
+        if crate::keys::is_mido() {
+            // The Mido ALS reports fractional lux in dim rooms; preserve
+            // sensitivity below the generic curve's minimum-brightness plateau.
+            return (0.10 + 0.90 * (l.max(0.0) + 1.0).log10() / 4.0).clamp(0.10, 1.0);
+        }
         return ((l + 1.0).log10() / 4.0).clamp(0.12, 1.0);
     }
     use chrono::Timelike;
@@ -66,20 +71,28 @@ fn adjust() {
     }
     if ui.global::<Shell>().get_screen_off() {
         // the light sensor rests with the screen
+        RAMP.with(|r| *r.borrow_mut() = None);
         crate::sensorproxy::light_release();
         return;
     }
     let target = (curve() + bias()).clamp(0.08, 1.0);
     let from = ui.global::<Sys>().get_brightness();
-    if (target - from).abs() < 0.02 {
+    let mido = crate::keys::is_mido();
+    let deadband = if mido { 0.015 } else { 0.02 };
+    if (target - from).abs() < deadband {
         return;
     }
     // quick when switched on (the slider follows at once), slow afterwards
-    let steps = if QUICK.with(|q| q.replace(false)) { 8 } else { 20 };
+    let quick = QUICK.with(|q| q.replace(false));
+    let (steps, interval_ms) = if quick { (8, 25) } else if mido { (12, 40) } else { (20, 60) };
     let i = std::rc::Rc::new(std::cell::Cell::new(0));
     let t = slint::Timer::default();
-    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(if steps == 8 { 25 } else { 60 }), move || {
+    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(interval_ms), move || {
         let Some(ui) = ui_handle() else { return };
+        if !ui.global::<Sys>().get_auto_bright() || ui.global::<Shell>().get_screen_off() {
+            RAMP.with(|r| *r.borrow_mut() = None);
+            return;
+        }
         let n = i.get() + 1;
         i.set(n);
         let v = from + (target - from) * (n as f32 / steps as f32);
@@ -111,11 +124,12 @@ pub fn apply(_ui: &AppWindow, on: bool) {
         if on {
             let timer = slint::Timer::default();
             // the sensor reacts in seconds, the clock needs a look a minute
-            let every = if crate::system::has_light_sensor() { 3 } else { 60 };
+            let every = if crate::keys::is_mido() { 1 } else if crate::system::has_light_sensor() { 3 } else { 60 };
             timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(every), adjust);
             *t = Some(timer);
         } else {
             *t = None;
+            RAMP.with(|r| *r.borrow_mut() = None);
             crate::sensorproxy::light_release();
         }
     });
