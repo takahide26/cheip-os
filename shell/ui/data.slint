@@ -68,6 +68,8 @@ export global Sys {
     // previews of the device are drawn sideways
     in property <bool> tablet: false;
     in property <string> dev: "phone";
+    // Performance tuning for the Mido port, set from the real hardware ID.
+    in property <bool> mido: false;
     // Display & touch
     in-out property <int> display-size: 1;
     in-out property <int> screen-timeout: 1;
