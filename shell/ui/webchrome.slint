@@ -3,7 +3,7 @@
 // shell's own: the bar at the bottom (one thumb away), the address field
 // with the shell keyboard and suggestions, the tabs, the menu
 import { Theme } from "theme.slint";
-import { WebG, WebTab, Shell, AppOpts, ShareG } from "data.slint";
+import { WebG, WebTab, Shell, AppOpts, ShareG, Sys } from "data.slint";
 import { Icon, Icons, Field, Switch, BottomSheet } from "components.slint";
 
 component BarButton inherits Rectangle {
@@ -292,7 +292,7 @@ export component WebMenu inherits Rectangle {
                 Rectangle {
                     width: 66px; border-radius: 22px; background: zr.pressed ? Theme.primary-container : Theme.container-high;
                     Text { text: WebG.zoom + "%"; color: Theme.on-surface; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
-                    zr := TouchArea { clicked => { WebG.set-zoom(100); } }
+                    zr := TouchArea { clicked => { WebG.set-zoom(Sys.mido ? 50 : 100); } }
                 }
                 Rectangle {
                     width: 44px; border-radius: 22px; background: zp.pressed ? Theme.primary-container : Theme.container-high;
