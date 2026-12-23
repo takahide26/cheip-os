@@ -364,7 +364,7 @@ pub fn start(ui: &AppWindow) {
             if KB_WANT.with(|k| k.get()) || term {
                 if let Some(ui) = crate::controller::ui_handle() {
                     let g = ui.global::<Shell>();
-                    if g.get_wl_app() && g.get_app_open() && !g.get_wl_kb() {
+                    if !browser_address_editing(&ui) && g.get_wl_app() && g.get_app_open() && !g.get_wl_kb() {
                         g.set_wl_kb(true);
                     }
                 }
@@ -594,7 +594,9 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         ToUi::Keyboard(on) => {
             KB_WANT.with(|k| k.set(on));
             let tapped = LAST_TAP.with(|t| t.get().map(|t| t.elapsed() < std::time::Duration::from_millis(3000)).unwrap_or(false));
-            if g.get_wl_app() && g.get_app_open() && (!on || tapped) {
+            if browser_address_editing(ui) {
+                g.set_wl_kb(false);
+            } else if g.get_wl_app() && g.get_app_open() && (!on || tapped) {
                 g.set_wl_kb(on);
             }
         }
@@ -1404,10 +1406,15 @@ pub fn hide(ui: &AppWindow) {
     }
 }
 
+// The URL editor is shell-native even while the Wayland browser stays open.
+fn browser_address_editing(ui: &AppWindow) -> bool {
+    ui.global::<Shell>().get_app_id().as_str() == "browser" && ui.global::<crate::WebG>().get_editing()
+}
+
 /// Edit bar for the outside app: Ctrl+A, X, C, V; true if taken
 pub fn edit(ui: &AppWindow, k: &str) -> bool {
     let g = ui.global::<Shell>();
-    if !(g.get_wl_app() && g.get_app_open() && g.get_wl_kb()) {
+    if browser_address_editing(ui) || !(g.get_wl_app() && g.get_app_open() && g.get_wl_kb()) {
         return false;
     }
     let code = match k {
@@ -1424,7 +1431,7 @@ pub fn edit(ui: &AppWindow, k: &str) -> bool {
 /// Keyboard keys for the outside app; true if taken
 pub fn key(ui: &AppWindow, t: &str) -> bool {
     let g = ui.global::<Shell>();
-    if !(g.get_wl_app() && g.get_app_open() && g.get_wl_kb()) {
+    if browser_address_editing(ui) || !(g.get_wl_app() && g.get_app_open() && g.get_wl_kb()) {
         return false;
     }
     use slint::platform::Key;
