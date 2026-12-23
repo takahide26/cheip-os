@@ -238,6 +238,8 @@ fn apply(ui: &AppWindow, st: &Value) {
     let loading = b("loading");
     g.set_loading(loading);
     g.set_full(b("full"));
+    g.set_zoom_supported(st.get("zoom").and_then(|v| v.as_i64()).is_some());
+    g.set_zoom(st.get("zoom").and_then(|v| v.as_i64()).unwrap_or(100).clamp(50, 150) as i32);
     g.set_can_back(b("can_back"));
     g.set_can_forward(b("can_forward"));
     g.set_secure(b("secure") || url.is_empty());
@@ -311,6 +313,7 @@ pub fn wire(ui: &AppWindow) {
     g.on_back(|| send(json!({ "back": 1 })));
     g.on_forward(|| send(json!({ "forward": 1 })));
     g.on_reload(|| send(json!({ "reload": 1 })));
+    g.on_set_zoom(|n| send(json!({ "zoom": n.clamp(50, 150) })));
     g.on_stop(|| send(json!({ "stop": 1 })));
     g.on_new_tab(|| {
         send(json!({ "new_tab": "" }));
