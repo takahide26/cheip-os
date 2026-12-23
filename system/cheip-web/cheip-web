@@ -1082,6 +1082,7 @@ class Engine(Gtk.ApplicationWindow):
             "url": uri,
             "title": (v.get_title() if v else "") or "",
             "progress": v.get_estimated_load_progress() if v else 1.0,
+            "zoom": round(v.get_zoom_level() * 100) if v else 100,
             "loading": bool(v and v.is_loading()),
             "can_back": bool(v and v.can_go_back()),
             "can_forward": bool(v and v.can_go_forward()),
@@ -1186,6 +1187,9 @@ class Engine(Gtk.ApplicationWindow):
             v.evaluate_javascript("window.webkit.messageHandlers.cheip.postMessage(JSON.stringify({sel: String(window.getSelection())}))", -1, None, None, None, None, None)
         elif "unselect" in m:
             v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
+        elif "zoom" in m:
+            v.set_zoom_level(max(50, min(150, int(m["zoom"]))) / 100.0)
+            self.changed()
         elif "reload" in m:
             v.reload()
         elif "stop" in m:
