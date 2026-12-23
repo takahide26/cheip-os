@@ -1127,9 +1127,23 @@ impl State {
             ToWl::Scroll { id, x, y, dx, dy } => {
                 use smithay::backend::input::{Axis, AxisSource};
                 use smithay::input::pointer::{AxisFrame, MotionEvent};
-                let Some(pointer) = self.seat.get_pointer() else { return };
-                let Some(focus) = self.surface_at(id, x, y) else { return };
+                let trace = if crate::keys::is_mido() {
+                    static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    LOGGED.fetch_add(1, Ordering::Relaxed) < 12
+                } else { false };
+                let Some(pointer) = self.seat.get_pointer() else {
+                    if trace { eprintln!("wl-scroll: no pointer"); }
+                    return
+                };
+                let Some(focus) = self.surface_at(id, x, y) else {
+                    if trace { eprintln!("wl-scroll: no surface for {id}"); }
+                    return
+                };
                 pointer.motion(self, Some(focus), &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: t });
+                // Finish enter/motion before the first wheel axis event, so
+                // clients have established the pointer focus for that frame.
+                pointer.frame(self);
+                if trace { eprintln!("wl-scroll: axis to {id} dx={dx} dy={dy}"); }
                 // LinuxKMS maps a detent to 60 UI points. Preserve high-res
                 // wheel subdivisions and provide the matching Wayland axis value.
                 let mut frame = AxisFrame::new(t).source(AxisSource::Wheel);
