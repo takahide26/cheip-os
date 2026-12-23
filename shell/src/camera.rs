@@ -26,6 +26,11 @@ pub struct CamInfo {
 }
 
 impl CamInfo {
+    /// The Mido's mainline S5K3L8 pipeline has limited contiguous buffer space.
+    pub fn mido_s5k3l8(&self) -> bool {
+        crate::keys::is_mido() && self.model == "s5k3l8"
+    }
+
     /// Rear lenses by what they are, as a zoom label
     pub fn lens_label(&self) -> &'static str {
         match self.model.as_str() {
@@ -61,7 +66,12 @@ pub fn list() -> Vec<CamInfo> {
             .map(|c| c.rsplit(',').next().unwrap_or("").to_string())
             .unwrap_or_default();
         let max = max_size(&Path::new("/dev").join(&name)).unwrap_or((0, 0));
-        out.push(CamInfo { id, front: orient == 0, rotation: read_u32(&node.join("rotation")).unwrap_or(0) % 360, model, max });
+        let mut rotation = read_u32(&node.join("rotation")).unwrap_or(0) % 360;
+        // Hardware trial: the S5K3L8 preview is upside down with the DT angle.
+        if crate::keys::is_mido() && model == "s5k3l8" {
+            rotation = (rotation + 180) % 360;
+        }
+        out.push(CamInfo { id, front: orient == 0, rotation, model, max });
     }
     let rank = |c: &CamInfo| (c.front, c.lens_label() != "1×", c.id.clone());
     out.sort_by_key(rank);
@@ -310,7 +320,9 @@ mod real {
             let pipe = gst::Pipeline::new();
             let src = source(cam)?;
             let caps = make("capsfilter")?;
-            caps.set_property("caps", rgba_caps(1280, 960));
+            // 640x480 selects a much smaller sensor mode on the Mido.
+            let (w, h) = if cam.mido_s5k3l8() { (640, 480) } else { (1280, 960) };
+            caps.set_property("caps", rgba_caps(w, h));
             let flip = make("videoflip")?;
             flip.set_property_from_str("method", flip_method(rot, mirror));
             let sink = appsink(on_frame);
@@ -400,6 +412,17 @@ mod real {
         pub fn grab(cam: &CamInfo, settle: u32) -> Result<(u32, u32, Vec<u8>), String> {
             if !media::gst_ready() {
                 return Err("GStreamer not available".into());
+            }
+            if cam.mido_s5k3l8() {
+                // Large still streams currently fail DMA allocation on this device.
+                // Prefer the verified 1280x960 mode and retain a low-memory fallback.
+                return match Self::try_size(cam, 1280, 960, settle) {
+                    Ok(frame) => Ok(frame),
+                    Err(e) => {
+                        eprintln!("camera: Mido still fallback: {e}");
+                        Self::try_size(cam, 640, 480, settle)
+                    }
+                };
             }
             let (mw, mh) = if cam.max.0 > 0 { cam.max } else { (1280, 960) };
             // the software ISP leaves a few columns out at the edge: try the
