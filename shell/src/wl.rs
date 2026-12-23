@@ -117,6 +117,8 @@ pub enum ToUi {
 pub enum ToWl {
     /// Touch in window points (logical): 0 down, 1 move, 2 up
     Touch { id: u32, kind: u8, slot: i32, x: f64, y: f64 },
+    /// Mouse wheel in window points, with the pointer position for hit-testing.
+    Scroll { id: u32, x: f64, y: f64, dx: f64, dy: f64 },
     /// Text typed on the shell keyboard
     Text(String),
     /// A key by evdev code (backspace, enter, arrows, KEY_BACK for Android)
@@ -1122,6 +1124,25 @@ impl State {
                 }
                 touch.frame(self);
             }
+            ToWl::Scroll { id, x, y, dx, dy } => {
+                use smithay::backend::input::{Axis, AxisSource};
+                use smithay::input::pointer::{AxisFrame, MotionEvent};
+                let Some(pointer) = self.seat.get_pointer() else { return };
+                let Some(focus) = self.surface_at(id, x, y) else { return };
+                pointer.motion(self, Some(focus), &MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: t });
+                // LinuxKMS maps a detent to 60 UI points. Preserve high-res
+                // wheel subdivisions and provide the matching Wayland axis value.
+                let mut frame = AxisFrame::new(t).source(AxisSource::Wheel);
+                for (axis, delta) in [(Axis::Horizontal, dx), (Axis::Vertical, dy)] {
+                    if delta != 0.0 && delta.is_finite() {
+                        frame = frame.value(axis, delta / 4.0);
+                        let steps = (delta * 2.0).round() as i32;
+                        if steps != 0 { frame = frame.v120(axis, steps); }
+                    }
+                }
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
             ToWl::Text(s) if self.text_active() => {
                 if let Some(ti) = self.seat.user_data().get::<TextInputHandle>() {
                     ti.with_active_text_input(|t, _| t.commit_string(Some(s.clone())));
@@ -1405,6 +1426,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
             let mut seat = seat_state.new_wl_seat(&dh, "cheip");
             let _ = seat.add_keyboard(XkbConfig::default(), 400, 40);
             let _ = seat.add_touch();
+            let _ = seat.add_pointer();
             let output = Output::new(
                 "cheip".into(),
                 PhysicalProperties { size: (62, 110).into(), subpixel: Subpixel::Unknown, make: "Cheip".into(), model: "Phone".into() },
