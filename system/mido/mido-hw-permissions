@@ -6,9 +6,23 @@ set -eu
 # These modules are present in the tested msm8953 kernel. Some camera and
 # ambient-light devices are not automatically probed on the controlled boot
 # target. Optional hardware must never prevent the shell from starting.
-for m in ltrf216a i2c_qcom_cci qcom_camss s5k2xx; do
+for m in st_lsm6dsx_i2c ltrf216a i2c_qcom_cci qcom_camss s5k2xx; do
     if ! modprobe "$m"; then
         printf 'cheip-mido: optional module unavailable: %s\n' "$m" >&2
+    fi
+done
+
+# Mido LSM6DS3: raw reads of three axes took ~0.95s at 12.5 Hz,
+# but ~0.23s at 52 Hz in hardware QC. Leave other sensor variants alone.
+for d in /sys/bus/iio/devices/iio:device*; do
+    [ -r "$d/name" ] || continue
+    [ "$(cat "$d/name")" = lsm6ds3_accel ] || continue
+    [ -r "$d/sampling_frequency_available" ] || continue
+    grep -Eq '(^|[[:space:]])52(\.0+)?([[:space:]]|$)' "$d/sampling_frequency_available" || continue
+    if printf '52\n' > "$d/sampling_frequency"; then
+        printf 'cheip-mido: accel sampling frequency %s Hz\n' "$(cat "$d/sampling_frequency")"
+    else
+        printf 'cheip-mido: accel sampling frequency unchanged\n' >&2
     fi
 done
 
