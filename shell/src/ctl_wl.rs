@@ -392,6 +392,12 @@ pub fn start(ui: &AppWindow) {
     });
     g.on_wl_scroll(|x, y, dx, dy| {
         // Slint gives content displacement, Wayland wants scroll direction.
+        if crate::keys::is_mido() {
+            static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if LOGGED.fetch_add(1, Ordering::Relaxed) < 12 {
+                eprintln!("wl-scroll: UI x={x} y={y} dx={dx} dy={dy}");
+            }
+        }
         send_shown(|id| ToWl::Scroll { id, x: x as f64, y: y as f64, dx: -dx as f64, dy: -dy as f64 });
     });
     g.on_wl_size(|w, h| {
@@ -1142,6 +1148,7 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         c.env("CHEIP_WL_GPU", if GPU_IMPORT.load(Ordering::Relaxed) { "1" } else { "0" });
         // a tablet: the pages sites make for computers (the shell draws tabs on top)
         c.env("CHEIP_WEB_DESK", if crate::system::TABLET.load(Ordering::Relaxed) { "1" } else { "0" });
+        c.env("CHEIP_WEB_MIDO", if crate::keys::is_mido() { "1" } else { "0" });
         if BROWSER_STANDBY.swap(false, Ordering::Relaxed) {
             c.env("CHEIP_WEB_STANDBY", "1");
         }
