@@ -390,6 +390,10 @@ pub fn start(ui: &AppWindow) {
         let android = WL.with(|w| w.borrow().android_shown);
         send_shown(|_| if android { ToWl::Key(158) } else { ToWl::Chord(vec![56], 105) });
     });
+    g.on_wl_scroll(|x, y, dx, dy| {
+        // Slint gives content displacement, Wayland wants scroll direction.
+        send_shown(|id| ToWl::Scroll { id, x: x as f64, y: y as f64, dx: -dx as f64, dy: -dy as f64 });
+    });
     g.on_wl_size(|w, h| {
         send(ToWl::Size { w: w.round() as i32, h: h.round() as i32 });
     });
