@@ -275,6 +275,25 @@ export component WebMenu inherits Rectangle {
                     Switch { x: parent.width - 64px; on: WebG.lite; toggled(v) => { WebG.set-lite(v); } }
                 }
             }
+            if WebG.zoom-supported: HorizontalLayout {
+                padding-left: 16px; padding-right: 16px; spacing: 8px; height: 56px;
+                Text { text: @tr("Page zoom"); color: Theme.on-surface; font-family: Theme.body; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                Rectangle {
+                    width: 44px; border-radius: 22px; background: zm.pressed ? Theme.primary-container : Theme.container-high;
+                    Text { text: "−"; color: Theme.on-surface; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+                    zm := TouchArea { enabled: WebG.zoom > 50; clicked => { WebG.set-zoom(max(50, WebG.zoom - 10)); } }
+                }
+                Rectangle {
+                    width: 66px; border-radius: 22px; background: zr.pressed ? Theme.primary-container : Theme.container-high;
+                    Text { text: WebG.zoom + "%"; color: Theme.on-surface; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    zr := TouchArea { clicked => { WebG.set-zoom(100); } }
+                }
+                Rectangle {
+                    width: 44px; border-radius: 22px; background: zp.pressed ? Theme.primary-container : Theme.container-high;
+                    Text { text: "+"; color: Theme.on-surface; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+                    zp := TouchArea { enabled: WebG.zoom < 150; clicked => { WebG.set-zoom(min(150, WebG.zoom + 10)); } }
+                }
+            }
             MenuRow { icon: WebG.bookmarked ? Icons.star-f : Icons.star; label: WebG.bookmarked ? @tr("Remove bookmark") : @tr("Add to bookmarks"); enabled: WebG.url != ""; clicked => { WebG.menu-open = false; WebG.toggle-bookmark(); } }
             MenuRow { icon: Icons.share; label: @tr("Share"); enabled: WebG.url != ""; clicked => { WebG.menu-open = false; ShareG.share(WebG.title, WebG.url); } }
             MenuRow { icon: Icons.plus; label: @tr("Add to home screen"); enabled: WebG.url != ""; clicked => { WebG.menu-open = false; WebG.home-sheet = true; } }
