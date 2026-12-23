@@ -948,12 +948,19 @@ class Engine(Gtk.ApplicationWindow):
         if not (0 <= i < len(self.tabs)):
             return
         t = self.tabs.pop(i)
-        if t.view is not None:
-            self.stack.remove(t.view)
         if not self.tabs:
+            # A fresh start page, never reuse the closed page's WebView/history.
             self.tabs.append(Tab(HOME))
         nxt = self.cur if i > self.cur else max(self.cur - 1, 0)
-        self.show_tab(min(nxt, len(self.tabs) - 1))
+        self.cur = min(nxt, len(self.tabs) - 1)
+        # WebKit can emit state notifications synchronously while stopping or
+        # removing a view. Restore the valid tab/index invariant first.
+        if t.view is not None:
+            t.view.stop_loading()
+            self.stack.remove(t.view)
+        self.last_sel = ""
+        self.send({"selection": ""})
+        self.show_tab(self.cur)
 
     def view(self):
         return self.ensure_view(self.cur)
