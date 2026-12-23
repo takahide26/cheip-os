@@ -78,15 +78,15 @@ fn orientation(x: f32, y: f32, z: f32, mido: bool) -> Option<u32> {
     None
 }
 
-/// The same answer three times in a row counts
-fn settle(o: Option<u32>, last: &mut Option<u32>, same: &mut u32) {
+/// Stable consecutive readings count; Mido uses two readings at its measured 52 Hz ODR.
+fn settle(o: Option<u32>, last: &mut Option<u32>, same: &mut u32, repeats: u32) {
     if o.is_some() && o == *last {
         *same += 1;
     } else {
         *same = 0;
     }
     *last = o;
-    if let (Some(o), true) = (o, *same >= 2) {
+    if let (Some(o), true) = (o, *same >= repeats) {
         WANTED.store(o, Ordering::Relaxed);
     }
 }
@@ -129,7 +129,7 @@ fn follow_proxy() {
                 continue;
             }
         };
-        settle(o, &mut last, &mut same);
+        settle(o, &mut last, &mut same, 2);
     }
 }
 
@@ -190,7 +190,7 @@ fn start_sensor() {
                 eprintln!("rotate: x {x} y {y} z {z} -> {o:?}");
                 logged += 1;
             }
-            settle(o, &mut last, &mut same);
+            settle(o, &mut last, &mut same, if mido { 1 } else { 2 });
         }
     });
 }
