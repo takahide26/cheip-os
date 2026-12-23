@@ -757,6 +757,10 @@ export component WlView inherits Rectangle {
             if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { Shell.wl-touch(2, 0, self.mouse-x, self.mouse-y); }
         }
         moved => { Shell.wl-touch(1, 0, self.mouse-x, self.mouse-y); }
+        scroll-event(e) => {
+            Shell.wl-scroll(self.mouse-x, self.mouse-y, e.delta-x, e.delta-y);
+            return EventResult.accept;
+        }
     }
     // No keyboard button: Linux apps and the browser ask for the keyboard
     // themselves (text-input), Android shows its own keyboard on a text field
