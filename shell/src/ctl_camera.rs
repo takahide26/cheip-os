@@ -66,7 +66,7 @@ fn push_labels(ui: &AppWindow, s: &St) {
     let c = ui.global::<Cam>();
     let Some(cam) = s.cams.get(s.idx) else { return };
     let mp = cam.mp();
-    c.set_label(if mp > 0 { format!("{mp} MP · 4:3").into() } else { "4:3".into() });
+    c.set_label(if cam.mido_s5k3l8() { "1.2 MP max · 4:3".into() } else if mp > 0 { format!("{mp} MP · 4:3").into() } else { "4:3".into() });
     c.set_front(cam.front);
     let rears = s.cams.iter().filter(|c| !c.front).count();
     c.set_lens(if !cam.front && rears > 1 { cam.lens_label().into() } else { "".into() });
