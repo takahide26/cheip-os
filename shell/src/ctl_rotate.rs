@@ -171,10 +171,11 @@ fn start_sensor() {
         let m = mount_matrix(&dir);
         let mido = crate::keys::is_mido();
         eprintln!("rotate: accelerometer at {}, mount {:?}, mido={mido}", dir.display(), m);
+        let interval = if mido { 100 } else { 200 };
         let (mut last, mut same) = (None, 0);
         let mut logged = 0;
         while RUNNING.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(std::time::Duration::from_millis(interval));
             if !SCREEN_ON.load(Ordering::Relaxed) {
                 continue;
             }
@@ -236,9 +237,9 @@ fn turn(ui: &AppWindow, deg: u32) {
             }
         });
         let w = ui.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(420), move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(if crate::keys::is_mido() { 300 } else { 420 }), move || {
             if let Some(ui) = w.upgrade() {
-                ui.global::<Shell>().set_rotating(false);
+                if current() == deg { ui.global::<Shell>().set_rotating(false); }
             }
         });
     }
@@ -292,7 +293,7 @@ pub fn rotate_by_hand(ui: &AppWindow) {
         let mut t = t.borrow_mut();
         if t.is_none() {
             let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), tick);
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(if crate::keys::is_mido() { 75 } else { 150 }), tick);
             *t = Some(timer);
         }
     });
@@ -321,7 +322,7 @@ pub fn apply(ui: &AppWindow, on: bool) {
         let mut t = t.borrow_mut();
         if on {
             let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), tick);
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(if crate::keys::is_mido() { 75 } else { 150 }), tick);
             *t = Some(timer);
         } else {
             *t = None;
