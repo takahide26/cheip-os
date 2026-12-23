@@ -124,7 +124,7 @@ export component WebAddress inherits Rectangle {
     background: Theme.surface;
     TouchArea { }
     // the address selected, so typing replaces it (as in Chrome)
-    init => { f.text = WebG.url; f.focus-it(); f.select-all-text(); WebG.typed(""); }
+    init => { Shell.wl-kb = false; f.text = WebG.url; f.focus-it(); f.select-all-text(); WebG.typed(""); }
     Rectangle {
         x: 8px; y: 34px; width: 48px; height: 48px; border-radius: 24px;
         background: cb.pressed ? Theme.on-surface.with-alpha(0.1) : transparent;
@@ -132,11 +132,17 @@ export component WebAddress inherits Rectangle {
         cb := TouchArea { clicked => { WebG.editing = false; } }
     }
     f := Field {
-        x: 60px; y: 32px; width: parent.width - 72px; height: 52px;
+        x: 60px; y: 32px; width: parent.width - 112px; height: 52px;
         placeholder: @tr("Search or type an address");
         kind: InputType.text;
         edited(t) => { WebG.typed(t); }
         accepted(t) => { WebG.editing = false; WebG.go(t); }
+    }
+    // Explicit clear action: stays native even when the web page had focus.
+    BarButton {
+        x: parent.width - 48px; y: 34px; width: 40px; height: 48px;
+        icon: Icons.close; enabled: f.text != "";
+        clicked => { f.clear(); f.focus-it(); WebG.typed(""); }
     }
     // the bookmarks bar: tap to open, hold to remove
     property <length> bm-h: WebG.bookmarks.length > 0 ? 52px : 0px;
