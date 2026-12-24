@@ -62,8 +62,9 @@ for d in /sys/class/leds/*; do
         */78b6000.i2c/i2c-*/*-0045/leds/*) ;;
         *) continue ;;
     esac
-    case ":${d##*/}:" in
-        *:red:*|*:green:*|*:blue:*) ;;
+    # Mido hardware QC: white:indicator is physically red.
+    case "${d##*/}" in
+        white:indicator|red:indicator|green:indicator|blue:indicator) ;;
         *) continue ;;
     esac
     if [ -w "$d/trigger" ]; then

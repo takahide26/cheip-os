@@ -745,8 +745,18 @@ pub(crate) fn mido_charge_color(level: Option<i32>, plugged: bool, enabled: bool
     }
 }
 
+/// Match the AW2013 channels by physical color. Hardware QC on Mido:
+/// white:indicator actually emits red; green and blue match their names.
+fn mido_led_channel(name: &str) -> Option<usize> {
+    match name {
+        "white:indicator" | "red:indicator" => Some(0),
+        "green:indicator" => Some(1),
+        "blue:indicator" => Some(2),
+        _ => None,
+    }
+}
+
 /// Restrict writes to the AW2013 on Mido's known I2C controller/address.
-/// Use the kernel's color names rather than assuming a channel order.
 pub(crate) fn apply_mido_charge_led(rgb: [bool; 3]) -> bool {
     let mut channels: [Option<PathBuf>; 3] = [None, None, None];
     for d in class_dirs("leds") {
@@ -757,12 +767,10 @@ pub(crate) fn apply_mido_charge_led(rgb: [bool; 3]) -> bool {
             continue;
         }
         let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        for (i, color) in ["red", "green", "blue"].iter().enumerate() {
-            if name.split(':').any(|part| part == *color) {
-                // Refuse ambiguous hardware mapping.
-                if channels[i].is_some() { return false; }
-                channels[i] = Some(d.clone());
-            }
+        if let Some(i) = mido_led_channel(name) {
+            // Refuse ambiguous hardware mapping, including both red aliases.
+            if channels[i].is_some() { return false; }
+            channels[i] = Some(d.clone());
         }
     }
     if channels.iter().any(Option::is_none) {
@@ -788,6 +796,17 @@ pub(crate) fn apply_mido_charge_led(rgb: [bool; 3]) -> bool {
         }
     }
     ok
+}
+
+#[cfg(test)]
+#[test]
+fn mido_led_physical_channels() {
+    assert_eq!(mido_led_channel("white:indicator"), Some(0));
+    assert_eq!(mido_led_channel("red:indicator"), Some(0));
+    assert_eq!(mido_led_channel("green:indicator"), Some(1));
+    assert_eq!(mido_led_channel("blue:indicator"), Some(2));
+    assert_eq!(mido_led_channel("mmc0::"), None);
+    assert_eq!(mido_led_channel("white:flash"), None);
 }
 
 #[cfg(test)]
