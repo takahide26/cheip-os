@@ -727,6 +727,86 @@ pub fn set_screen(on: bool) {
     set_key_lights(on);
 }
 
+/// Charging indication is based on the real Mido gauge, not the Lumia model.
+pub(crate) fn mido_charge_capacity() -> Option<i32> {
+    read_trim("/sys/class/power_supply/qcom-battery/capacity")?.parse().ok()
+}
+
+pub(crate) fn mido_charge_color(level: Option<i32>, plugged: bool, enabled: bool) -> [bool; 3] {
+    if !plugged || !enabled {
+        return [false; 3];
+    }
+    match level {
+        Some(0..=20) => [true, false, false],
+        Some(21..=80) => [true, true, false],
+        Some(81..=99) => [false, false, true],
+        Some(100) => [false, true, false],
+        _ => [false; 3],
+    }
+}
+
+/// Restrict writes to the AW2013 on Mido's known I2C controller/address.
+/// Use the kernel's color names rather than assuming a channel order.
+pub(crate) fn apply_mido_charge_led(rgb: [bool; 3]) -> bool {
+    let mut channels: [Option<PathBuf>; 3] = [None, None, None];
+    for d in class_dirs("leds") {
+        let Ok(real) = fs::canonicalize(&d) else { continue };
+        let Some(chip) = real.parent().and_then(Path::parent) else { continue };
+        if !chip.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with("-0045"))
+            || !real.components().any(|c| c.as_os_str() == "78b6000.i2c") {
+            continue;
+        }
+        let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        for (i, color) in ["red", "green", "blue"].iter().enumerate() {
+            if name.split(':').any(|part| part == *color) {
+                // Refuse ambiguous hardware mapping.
+                if channels[i].is_some() { return false; }
+                channels[i] = Some(d.clone());
+            }
+        }
+    }
+    if channels.iter().any(Option::is_none) {
+        return false;
+    }
+    let mut values = [0u32; 3];
+    for (i, d) in channels.iter().enumerate() {
+        let Some(d) = d.as_ref() else { return false };
+        if rgb[i] {
+            let Some(max) = read_trim(d.join("max_brightness")).and_then(|v| v.parse::<u32>().ok()).filter(|v| *v > 0) else { return false };
+            // Modest current/brightness for a notification indicator.
+            values[i] = (max / 4).max(1);
+        }
+    }
+    let mut ok = true;
+    // Turn off old channels first to avoid transient unwanted color mixes.
+    for active in [false, true] {
+        for (i, d) in channels.iter().enumerate() {
+            if rgb[i] == active {
+                let Some(d) = d.as_ref() else { return false };
+                ok &= fs::write(d.join("brightness"), values[i].to_string()).is_ok();
+            }
+        }
+    }
+    ok
+}
+
+#[cfg(test)]
+#[test]
+fn mido_charge_led_thresholds() {
+    for pct in 0..=100 {
+        let want = if pct <= 20 { [true, false, false] }
+            else if pct <= 80 { [true, true, false] }
+            else if pct < 100 { [false, false, true] }
+            else { [false, true, false] };
+        assert_eq!(mido_charge_color(Some(pct), true, true), want);
+        assert_eq!(mido_charge_color(Some(pct), false, true), [false; 3]);
+        assert_eq!(mido_charge_color(Some(pct), true, false), [false; 3]);
+    }
+    for pct in [None, Some(-1), Some(101)] {
+        assert_eq!(mido_charge_color(pct, true, true), [false; 3]);
+    }
+}
+
 /// The light of the hardware keys (capacitive Menu and Back beside Home,
 /// a keyboard backlight) follows the screen
 pub fn set_key_lights(on: bool) {

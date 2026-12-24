@@ -856,55 +856,62 @@ pub fn on_key(k: crate::keys::Key) {
                 g.invoke_open_app(target.into(), w.width / 2.0 - 28.0, w.height / 2.0 - 28.0, 56.0);
                 return;
             }
-            s.screen_off = !s.screen_off;
-            if !s.screen_off {
-                crate::keys::touch_activity();
-            }
-            let g = ui.global::<Shell>();
-            if s.screen_off {
-                g.set_controls_open(false);
-                g.set_screen(ScreenId::Lock);
-            }
-            g.set_screen_off(s.screen_off);
-            g.set_power_menu(false);
-            // the lock tick when the screen goes off; the unlock tick plays on
-            // the real unlock (swipe or PIN), not when the screen wakes
-            if s.screen_off && ui.global::<Sys>().get_snd_lock() && ui.global::<Sys>().get_ringer() == 0 {
-                play_system(crate::feedback::Sound::Lock, 0.4);
-            }
-            if s.live {
-                sys::set_screen(!s.screen_off);
-            }
-            // CPU floor: responsive while the screen is on, idle when it is off
-            let on = !s.screen_off;
-            std::thread::spawn(move || {
-                sys::helper(&["ui", if on { "on" } else { "off" }]);
-            });
-            // outside apps stop drawing while the screen is off
-            #[cfg(feature = "native")]
-            crate::ctl_wl::screen(&ui, !s.screen_off);
-            #[cfg(feature = "native")]
-            if s.screen_off && s.live {
-                let keep = standby_keep(&s);
-                let keep_android = s.recents.iter().any(|r| r.android && keep.contains(&r.id));
-                crate::ctl_wl::standby_enter(&keep, keep_android);
-            } else {
-                crate::ctl_wl::standby_leave();
-            }
-            // standby: a minute later, close every app but the two kept
-            if s.screen_off && s.live {
-                let t = slint::Timer::default();
-                t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(60), standby_clean);
-                STANDBY.with(|x| *x.borrow_mut() = Some(t));
-            } else {
-                STANDBY.with(|x| *x.borrow_mut() = None);
-            }
+            let off = !s.screen_off;
+            apply_screen_off(&ui, &mut s, off);
         }
     }
 }
 
 thread_local! {
     static STANDBY: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+}
+
+
+/// Apply the real screen state without synthesizing a power-key press.
+fn apply_screen_off(ui: &AppWindow, s: &mut State, off: bool) {
+    s.screen_off = off;
+    if !s.screen_off {
+        crate::keys::touch_activity();
+    }
+    let g = ui.global::<Shell>();
+    if s.screen_off {
+        g.set_controls_open(false);
+        g.set_screen(ScreenId::Lock);
+    }
+    g.set_screen_off(s.screen_off);
+    g.set_power_menu(false);
+    // the lock tick when the screen goes off; the unlock tick plays on
+    // the real unlock (swipe or PIN), not when the screen wakes
+    if s.screen_off && ui.global::<Sys>().get_snd_lock() && ui.global::<Sys>().get_ringer() == 0 {
+        play_system(crate::feedback::Sound::Lock, 0.4);
+    }
+    if s.live {
+        sys::set_screen(!s.screen_off);
+    }
+    // CPU floor: responsive while the screen is on, idle when it is off
+    let on = !s.screen_off;
+    std::thread::spawn(move || {
+        sys::helper(&["ui", if on { "on" } else { "off" }]);
+    });
+    // outside apps stop drawing while the screen is off
+    #[cfg(feature = "native")]
+    crate::ctl_wl::screen(ui, !s.screen_off);
+    #[cfg(feature = "native")]
+    if s.screen_off && s.live {
+        let keep = standby_keep(s);
+        let keep_android = s.recents.iter().any(|r| r.android && keep.contains(&r.id));
+        crate::ctl_wl::standby_enter(&keep, keep_android);
+    } else {
+        crate::ctl_wl::standby_leave();
+    }
+    // standby: a minute later, close every app but the two kept
+    if s.screen_off && s.live {
+        let t = slint::Timer::default();
+        t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(60), standby_clean);
+        STANDBY.with(|x| *x.borrow_mut() = Some(t));
+    } else {
+        STANDBY.with(|x| *x.borrow_mut() = None);
+    }
 }
 
 /// The other Android apps open in the recent apps, not kept awake: with
@@ -1455,6 +1462,11 @@ thread_local! {
 /// Charger cable state from a fast watcher (0 unknown, 1 unplugged, 2 plugged):
 /// the battery reading comes every 5 s, the cable must react at once
 static PLUGGED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static MIDO_CHARGE_LED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_mido_charge_led_enabled(on: bool) {
+    MIDO_CHARGE_LED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 fn plugged_now() -> Option<bool> {
     match PLUGGED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1480,12 +1492,24 @@ fn usb_host_now() -> bool {
 pub fn start_plug_watch() {
     let _ = std::thread::Builder::new().name("plug-watch".into()).spawn(|| {
         let mut n = 0u32;
+        let mido = crate::keys::is_mido();
+        let mut last_led = None;
         loop {
             if let Some(on) = sys::charger_online() {
                 PLUGGED.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
             }
             if n % 8 == 0 {
                 USB_HOST.store(usb_host_now(), std::sync::atomic::Ordering::Relaxed);
+            }
+            // Reuse the cable watcher, not the UI thread. Do not rewrite unchanged LEDs.
+            if mido && n % 4 == 0 {
+                let plugged = plugged_now() == Some(true);
+                let enabled = MIDO_CHARGE_LED.load(std::sync::atomic::Ordering::Relaxed);
+                let level = if plugged && enabled { sys::mido_charge_capacity() } else { None };
+                let rgb = sys::mido_charge_color(level, plugged, enabled);
+                if last_led != Some(rgb) && sys::apply_mido_charge_led(rgb) {
+                    last_led = Some(rgb);
+                }
             }
             n = n.wrapping_add(1);
             // screen off: a look a second is enough, the CPU can sleep
@@ -1576,14 +1600,29 @@ fn plug_changed(ui: &AppWindow, ch: bool) {
             // Wake the screen for a moment (even from off) and show the charging animation
             let shell = ui.global::<Shell>();
             let was_off = shell.get_screen_off();
-            shell.set_screen_off(false);
+            let restore_off = if crate::keys::is_mido() {
+                if was_off {
+                    let Some(st) = shared() else { return };
+                    let Ok(mut state) = st.try_borrow_mut() else { return };
+                    if state.store.data.prefs.get("mido_wake_charge").is_some_and(|v| v == "0") {
+                        return;
+                    }
+                    // Wake the hardware and keep the lock screen; the usual timeout now applies.
+                    shell.set_screen(ScreenId::Lock);
+                    apply_screen_off(ui, &mut state, false);
+                }
+                false
+            } else {
+                shell.set_screen_off(false);
+                was_off
+            };
             shell.set_charge_anim(true);
             let t = slint::Timer::default();
             t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(2600), move || {
                 if let Some(ui) = ui_handle() {
                     let shell = ui.global::<Shell>();
                     shell.set_charge_anim(false);
-                    if was_off {
+                    if restore_off {
                         shell.set_screen_off(true);
                         shell.set_wl_kb(false);
                     }
@@ -4384,6 +4423,7 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
     }); }
     let plug = slint::Timer::default();
     if live {
+        set_mido_charge_led_enabled(!st.borrow().store.data.prefs.get("mido_charge_led").is_some_and(|v| v == "0"));
         start_plug_watch();
         let w = ui.as_weak();
         plug.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {

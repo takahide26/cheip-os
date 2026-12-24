@@ -751,7 +751,8 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             h("Privacy"),
             note(crate::system::dev_str("No account, no ads, no tracking: nothing about you leaves the phone")),
         ]),
-        "lockscreen" => ("Lock screen".into(), vec![
+        "lockscreen" => {
+            let mut v = vec![
             h("Screen lock"),
             radio("lock:0", "Swipe", lock_type(st) == 0),
             radio("lock:1", "PIN", lock_type(st) == 1),
@@ -761,7 +762,14 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             val("opt:lock_right", "Right shortcut", &opt(st, "lock_right")),
             h("Notifications"),
             val("opt:lockscreen", "On the lock screen", &opt(st, "lockscreen")),
-        ]),
+            ];
+            if ui.global::<Sys>().get_mido() {
+                v.push(h("Charging"));
+                v.push(sw("p:mido_wake_charge", "Wake on charge", "Wake the lock screen when a charger is connected", pb(st, "mido_wake_charge", true)));
+                v.push(sw("p:mido_charge_led", "Charging LED", "Red, yellow, blue or green according to battery level", pb(st, "mido_charge_led", true)));
+            }
+            ("Lock screen".into(), v)
+        }
         "location" => ("Location".into(), vec![
             // the same switch as the Location tile in quick settings
             sw("t:gps", "Use location", if hw().gps { "GPS of the modem" } else { "Works once the modem starts" }, t("gps")),
@@ -1717,6 +1725,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 let mut s = st.borrow_mut();
                 s.store.data.prefs.insert(k.to_string(), if on { "1" } else { "0" }.into());
                 s.store.save();
+                if k == "mido_charge_led" && s.live {
+                    crate::controller::set_mido_charge_led_enabled(on);
+                }
                 if k == "h24" {
                     crate::controller::set_h24(on);
                 }
