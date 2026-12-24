@@ -288,7 +288,7 @@ mod real {
                         // Skip exposure warm-up in the preview and avoid copying a
                         // full RGBA frame while the UI still has one queued.
                         let first = first_frame.get_or_init(std::time::Instant::now);
-                        if first.elapsed() < std::time::Duration::from_millis(350)
+                        if first.elapsed() < std::time::Duration::from_millis(550)
                             || !crate::ctl_camera::preview_frame_needed() {
                             return Ok(gst::FlowSuccess::Ok);
                         }
@@ -342,7 +342,7 @@ mod real {
                 let tee = make("tee")?;
                 let q1 = make("queue")?;
                 q1.set_property_from_str("leaky", "downstream");
-                q1.set_property("max-size-buffers", 2u32);
+                q1.set_property("max-size-buffers", if cam.mido_s5k3l8() { 1u32 } else { 2u32 });
                 let q2 = make("queue")?;
                 q2.set_property("max-size-time", 2_000_000_000u64);
                 q2.set_property("max-size-buffers", 0u32);
@@ -375,6 +375,16 @@ mod real {
                     pipe.add_many([&asrc, &aconv, &ares, &acaps, &aq, &aenc]).map_err(|e| e.to_string())?;
                     gst::Element::link_many([&asrc, &aconv, &ares, &acaps, &aq, &aenc, &mux]).map_err(|e| e.to_string())?;
                 }
+            } else if cam.mido_s5k3l8() {
+                // A bounded leaky preview queue separates the camera from
+                // rotation/UI work and drops stale frames instead of growing latency.
+                let queue = make("queue")?;
+                queue.set_property_from_str("leaky", "downstream");
+                queue.set_property("max-size-buffers", 1u32);
+                queue.set_property("max-size-time", 0u64);
+                queue.set_property("max-size-bytes", 0u32);
+                pipe.add(&queue).map_err(|e| e.to_string())?;
+                gst::Element::link_many([&src, &caps, &queue, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             } else {
                 gst::Element::link_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             }

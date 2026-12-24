@@ -117,6 +117,8 @@ pub enum ToUi {
 pub enum ToWl {
     /// Touch in window points (logical): 0 down, 1 move, 2 up
     Touch { id: u32, kind: u8, slot: i32, x: f64, y: f64 },
+    /// Mouse in window points: 0 press, 1 motion, 2 release.
+    Mouse { id: u32, kind: u8, x: f64, y: f64 },
     /// Mouse wheel in window points, with the pointer position for hit-testing.
     Scroll { id: u32, x: f64, y: f64, dx: f64, dy: f64 },
     /// Text typed on the shell keyboard
@@ -283,6 +285,7 @@ struct State {
     taken: Arc<AtomicBool>,
     start: Instant,
     touch_focus: HashMap<i32, (WlSurface, Point<f64, Logical>)>,
+    mouse_down: bool,
     /// textures from app buffers in the shell (zero copy)
     gpu: bool,
     held: HashMap<u64, wl_buffer::WlBuffer>,
@@ -1124,6 +1127,34 @@ impl State {
                 }
                 touch.frame(self);
             }
+            ToWl::Mouse { id, kind, x, y } => {
+                use smithay::backend::input::ButtonState;
+                use smithay::input::pointer::{ButtonEvent, MotionEvent};
+                if self.shown != Some(id) { return; }
+                let Some(pointer) = self.seat.get_pointer() else { return };
+                let focus = self.surface_at(id, x, y);
+                if kind == 0 {
+                    let Some(f) = &focus else { return };
+                    let mut root = f.0.clone();
+                    while let Some(p) = get_parent(&root) { root = p; }
+                    if let Some(k) = self.seat.get_keyboard() {
+                        if k.current_focus().as_ref() != Some(&root) {
+                            k.set_focus(self, Some(root), SERIAL_COUNTER.next_serial());
+                        }
+                    }
+                }
+                pointer.motion(self, focus, &MotionEvent {
+                    location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: t,
+                });
+                if (kind == 0 && !self.mouse_down) || (kind == 2 && self.mouse_down) {
+                    self.mouse_down = kind == 0;
+                    pointer.button(self, &ButtonEvent {
+                        button: 0x110, serial: SERIAL_COUNTER.next_serial(), time: t,
+                        state: if kind == 0 { ButtonState::Pressed } else { ButtonState::Released },
+                    });
+                }
+                pointer.frame(self);
+            }
             ToWl::Scroll { id, x, y, dx, dy } => {
                 use smithay::backend::input::{Axis, AxisSource};
                 use smithay::input::pointer::{AxisFrame, MotionEvent};
@@ -1211,6 +1242,18 @@ impl State {
                 }
             }
             ToWl::Show(id) => {
+                if self.shown != id && self.mouse_down {
+                    use smithay::backend::input::ButtonState;
+                    use smithay::input::pointer::ButtonEvent;
+                    self.mouse_down = false;
+                    if let Some(pointer) = self.seat.get_pointer() {
+                        pointer.button(self, &ButtonEvent {
+                            button: 0x110, serial: SERIAL_COUNTER.next_serial(), time: t,
+                            state: ButtonState::Released,
+                        });
+                        pointer.frame(self);
+                    }
+                }
                 self.shown = id;
                 // the shell dropped its textures when it hid the window: the
                 // next scene goes out even if the app changed nothing
@@ -1479,6 +1522,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 taken: taken2,
                 start: Instant::now(),
                 touch_focus: HashMap::new(),
+                mouse_down: false,
                 gpu: false,
                 held: HashMap::new(),
                 next_token: 0,

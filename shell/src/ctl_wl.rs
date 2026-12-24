@@ -380,6 +380,16 @@ pub fn start(ui: &AppWindow) {
                 }
             }
         }
+        // On Mido with OTG and no actual touchscreen events, send the browser
+        // a real Wayland mouse rather than pretending every click is a finger.
+        // GTK/WebKit can then keep pointer focus for wheel input and selection.
+        if crate::keys::is_mido() && !HOOK_ALIVE.with(|h| h.get())
+            && crate::controller::ui_handle().is_some_and(|ui| ui.global::<Shell>().get_app_id() == "browser")
+        {
+            crate::keys::touch_activity();
+            send_shown(|id| ToWl::Mouse { id, kind: kind as u8, x: x as f64, y: y as f64 });
+            return;
+        }
         if HOOK_ALIVE.with(|h| h.get()) {
             // every finger comes from the hook: the TouchArea only says that
             // a touch began on the app, and where the app sits on screen

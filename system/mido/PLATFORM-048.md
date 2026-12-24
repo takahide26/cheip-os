@@ -22,10 +22,14 @@ not implemented here. No NetworkManager migration or broad doas access.
 
 The native bundle now contains cheip-web, covered by the archive hash and file
 checksums. Old helpers reject that extra member; upgrade the helper before OTA.
-Older bundles remain accepted. Neither version number nor OTA manifest is changed
-by this development batch.
+Older bundles remain accepted. The 0.6.48 candidate build is not an OTA promotion; the signed OTA manifest remains unchanged.
 
-Camera preview drops the first 350 ms and avoids redundant frame copies; it
-does not change sensor AE tuning or fix all recording flicker. Camera/rotation,
-browser wheel input, LED color mapping and timeout behavior require hardware QC.
+Camera preview waits 550 ms before presenting the first frame, avoids redundant
+copies, drops stale queued frames, and reads the camera level in the background.
+Still capture allows more exposure settling frames. These do not change sensor
+AE tuning or guarantee that recording flicker is fixed. The browser uses native
+Wayland mouse input for Mido sessions without real touch events; real touchscreen
+gestures retain the existing path. Mido animations use shorter eased transitions,
+and rotation polls more promptly without removing its stability check.
+Camera/rotation, browser wheel input, LED mixes and timeout behavior require hardware QC.
 Flashlight support still needs a correct device-specific driver and device tree.

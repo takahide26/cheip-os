@@ -734,7 +734,9 @@ class Engine(Gtk.ApplicationWindow):
         v = WebKit.WebView(network_session=self.session, web_context=self.ctx, user_content_manager=self.ucm)
         s = v.get_settings()
         s.set_user_agent(UA_DESK if DESK else UA)
-        s.set_enable_smooth_scrolling(False)
+        # A GPU-backed Mido can interpolate wheel steps; keep the low-cost
+        # behavior on software rendering and other devices.
+        s.set_enable_smooth_scrolling(GPU and os.environ.get("CHEIP_WEB_MIDO") == "1")
         s.set_enable_back_forward_navigation_gestures(False)
         s.set_enable_webgl(False)
         s.set_enable_webaudio(False)
@@ -911,7 +913,7 @@ class Engine(Gtk.ApplicationWindow):
         proc.communicate_utf8_async(None, None, done)
 
     def on_load(self, view, event):
-        # every page starts at 100%: a zoom level left by a key or a site
+        # every page starts at the device default: a zoom level left by a key or a site
         # made DuckDuckGo and the next sites huge (04/12). Pinch zoom is a
         # page scale, not this, so it is not undone
         if event == WebKit.LoadEvent.COMMITTED and abs(view.get_zoom_level() - DEFAULT_ZOOM) > 0.01:

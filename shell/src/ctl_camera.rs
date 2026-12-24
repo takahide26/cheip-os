@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::camera::{self, CamInfo, Preview, Rec, Still};
@@ -16,6 +16,7 @@ use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 /// A frame is on its way to the interface: newer ones wait their turn
 static PENDING: AtomicBool = AtomicBool::new(false);
+static PREVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The microphone works in recordings (off after one failed)
 static REC_AUDIO: AtomicBool = AtomicBool::new(true);
 
@@ -46,15 +47,25 @@ pub(crate) fn preview_frame_needed() -> bool {
     !PENDING.load(Ordering::Acquire)
 }
 
-fn on_frame(w: u32, h: u32, data: Vec<u8>) {
-    if PENDING.swap(true, Ordering::AcqRel) {
+fn frame_callback() -> impl Fn(u32, u32, Vec<u8>) + Send + Sync + 'static {
+    let generation = PREVIEW_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    move |w, h, data| on_frame(generation, w, h, data)
+}
+
+fn on_frame(generation: u64, w: u32, h: u32, data: Vec<u8>) {
+    if generation != PREVIEW_GENERATION.load(Ordering::Acquire)
+        || PENDING.swap(true, Ordering::AcqRel) {
         return;
     }
     if slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_handle() {
-            let c = ui.global::<Cam>();
-            c.set_frame(image(w, h, &data));
-            c.set_live(true);
+        if generation == PREVIEW_GENERATION.load(Ordering::Acquire) {
+            if let Some(ui) = ui_handle() {
+                let c = ui.global::<Cam>();
+                if ui.global::<Shell>().get_app_open() && ui.global::<Shell>().get_app_id() == "camera" && !ui.global::<Shell>().get_screen_off() {
+                    c.set_frame(image(w, h, &data));
+                    c.set_live(true);
+                }
+            }
         }
         PENDING.store(false, Ordering::Release);
     }).is_err() {
@@ -86,6 +97,7 @@ fn push_labels(ui: &AppWindow, s: &St) {
 }
 
 fn stop_preview(s: &mut St) {
+    PREVIEW_GENERATION.fetch_add(1, Ordering::AcqRel);
     if let Some(p) = s.preview.take() {
         p.finish();
     }
@@ -111,7 +123,8 @@ fn start_preview(ui: &AppWindow, s: &mut St) {
     }
     s.ui_rot = crate::ctl_rotate::current();
     let rot = total_rot(&cam, s.ui_rot);
-    match Preview::start(&cam, rot, cam.front, None, on_frame) {
+    if cam.mido_s5k3l8() { ui.global::<Cam>().set_live(false); }
+    match Preview::start(&cam, rot, cam.front, None, frame_callback()) {
         Ok(p) => {
             s.preview = Some(p);
             s.retry_at = None;
@@ -137,7 +150,7 @@ fn start_recording(ui: &AppWindow, s: &mut St) {
     let rot = total_rot(&cam, s.ui_rot);
     let audio = REC_AUDIO.load(Ordering::Relaxed) && crate::perms::allowed("camera", "mic");
     let rec = Rec { path: &path, rot, audio };
-    match Preview::start(&cam, rot, cam.front, Some(rec), on_frame) {
+    match Preview::start(&cam, rot, cam.front, Some(rec), frame_callback()) {
         Ok(p) => {
             eprintln!("camera: recording {} (audio {audio})", path.display());
             s.preview = Some(p);
@@ -163,6 +176,7 @@ fn start_recording(ui: &AppWindow, s: &mut St) {
 
 fn stop_recording(ui: &AppWindow, s: &mut St) {
     let Some(p) = s.preview.take() else { return };
+    PREVIEW_GENERATION.fetch_add(1, Ordering::AcqRel);
     let c = ui.global::<Cam>();
     c.set_recording(false);
     // the last preview frame stands for the video in the thumbnail
@@ -198,7 +212,7 @@ fn take_photo(ui: &AppWindow, s: &mut St) {
         if flash {
             camera::set_torch(true);
         }
-        let got = Still::grab(&cam, 8);
+        let got = Still::grab(&cam, if cam.mido_s5k3l8() { 14 } else { 8 });
         if flash {
             camera::set_torch(false);
         }
@@ -314,6 +328,7 @@ fn tick() {
                     // the microphone failed: the same video again without sound
                     REC_AUDIO.store(false, Ordering::Relaxed);
                     let path = s.rec_path.take();
+                    PREVIEW_GENERATION.fetch_add(1, Ordering::AcqRel);
                     s.preview.take();
                     if let Some(path) = path {
                         let _ = std::fs::remove_file(path);
