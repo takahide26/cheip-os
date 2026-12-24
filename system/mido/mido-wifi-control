@@ -1,0 +1,25 @@
+#!/bin/sh
+# Root-only, exact on/off arguments. Never rewrite the Wi-Fi credentials.
+set -eu
+[ "$#" -eq 1 ] || exit 2
+marker=/run/cheip-mido-wifi-off
+wpa() {
+    reply=$(/usr/bin/wpa_cli -p /run/mido/wpa -i wlan0 "$1") || return 1
+    [ "$reply" = OK ]
+}
+case "$1" in
+    off)
+        was_off=0
+        [ ! -e "$marker" ] || was_off=1
+        : > "$marker"
+        if ! wpa disconnect; then
+            [ "$was_off" = 1 ] || rm -f "$marker"
+            exit 1
+        fi
+        ;;
+    on)
+        wpa reconnect || exit 1
+        rm -f "$marker"
+        ;;
+    *) exit 2 ;;
+esac

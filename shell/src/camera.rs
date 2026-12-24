@@ -269,7 +269,7 @@ mod real {
         gst::Caps::builder("video/x-raw").field("format", "RGBA").field("width", w as i32).field("height", h as i32).build()
     }
 
-    fn appsink<F>(on_frame: F) -> gst_app::AppSink
+    fn appsink<F>(on_frame: F, mido: bool) -> gst_app::AppSink
     where
         F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
     {
@@ -279,10 +279,20 @@ mod real {
             .drop(true)
             .sync(false)
             .build();
+        let first_frame = std::sync::OnceLock::<std::time::Instant>::new();
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |s| {
                     let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    if mido {
+                        // Skip exposure warm-up in the preview and avoid copying a
+                        // full RGBA frame while the UI still has one queued.
+                        let first = first_frame.get_or_init(std::time::Instant::now);
+                        if first.elapsed() < std::time::Duration::from_millis(350)
+                            || !crate::ctl_camera::preview_frame_needed() {
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
+                    }
                     if let Some((w, h, data)) = media::sample_rgba(&sample) {
                         on_frame(w, h, data);
                     }
@@ -325,7 +335,7 @@ mod real {
             caps.set_property("caps", rgba_caps(w, h));
             let flip = make("videoflip")?;
             flip.set_property_from_str("method", flip_method(rot, mirror));
-            let sink = appsink(on_frame);
+            let sink = appsink(on_frame, cam.mido_s5k3l8());
             pipe.add_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             let recording = rec.is_some();
             if let Some(r) = rec {
@@ -343,7 +353,7 @@ mod real {
                 let i420 = make("capsfilter")?;
                 i420.set_property("caps", gst::Caps::builder("video/x-raw").field("format", "I420").build());
                 let enc = make("openh264enc")?;
-                enc.set_property("bitrate", 8_000_000u32);
+                enc.set_property("bitrate", if cam.mido_s5k3l8() { 2_500_000u32 } else { 8_000_000u32 });
                 enc.set_property_from_str("complexity", "low");
                 let parse = make("h264parse")?;
                 let mux = make("mp4mux")?;

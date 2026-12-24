@@ -102,6 +102,16 @@ fn presented() {
 }
 
 fn program(app: &str) -> Option<&'static str> {
+    // Prefer the browser in the same verified version directory as the shell.
+    if app == "browser" && crate::keys::is_mido() {
+        static BROWSER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        if let Some(path) = BROWSER.get_or_init(|| {
+            let path = std::env::current_exe().ok()?.parent()?.join("cheip-web");
+            path.is_file().then(|| path.to_string_lossy().into_owned())
+        }).as_deref() {
+            return Some(path);
+        }
+    }
     if packaged(app) && (!packaged_on() || FAILED.lock().map(|f| f.iter().any(|x| x == app)).unwrap_or(true)) {
         return None;
     }
@@ -391,6 +401,7 @@ pub fn start(ui: &AppWindow) {
         send_shown(|_| if android { ToWl::Key(158) } else { ToWl::Chord(vec![56], 105) });
     });
     g.on_wl_scroll(|x, y, dx, dy| {
+        crate::keys::touch_activity();
         // Slint gives content displacement, Wayland wants scroll direction.
         if crate::keys::is_mido() {
             static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

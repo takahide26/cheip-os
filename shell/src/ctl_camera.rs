@@ -42,18 +42,24 @@ fn image(w: u32, h: u32, data: &[u8]) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(data, w, h))
 }
 
+pub(crate) fn preview_frame_needed() -> bool {
+    !PENDING.load(Ordering::Acquire)
+}
+
 fn on_frame(w: u32, h: u32, data: Vec<u8>) {
     if PENDING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let _ = slint::invoke_from_event_loop(move || {
-        PENDING.store(false, Ordering::Release);
+    if slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_handle() {
             let c = ui.global::<Cam>();
             c.set_frame(image(w, h, &data));
             c.set_live(true);
         }
-    });
+        PENDING.store(false, Ordering::Release);
+    }).is_err() {
+        PENDING.store(false, Ordering::Release);
+    }
 }
 
 /// Clockwise degrees for photos and videos: the sensor's turn, less the

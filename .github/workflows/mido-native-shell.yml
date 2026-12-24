@@ -2,7 +2,7 @@ name: Mido native Cheip Shell (DRM/KMS candidate)
 on:
   push:
     branches: [mido-dev]
-    paths: ['.github/workflows/mido-native-shell.yml', 'RELEASE']
+    paths: ['RELEASE']
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,6 +57,8 @@ jobs:
           printf '%s\n' 'linuxkms-femtovg' 'linuxkms-software' > bundle/BACKENDS
           printf '%s\n' 'Unofficial Mido hardware-test candidate; not an OTA release' > bundle/CHANNEL
           cp RELEASE bundle/
+          cp system/cheip-web/cheip-web bundle/cheip-web
+          chmod 755 bundle/cheip-web
           git rev-parse HEAD > bundle/COMMIT
           cp shell/Cargo.lock bundle/
       - name: Collect linked libraries and verify loading under QEMU
@@ -82,7 +84,7 @@ jobs:
           PY
           qemu-aarch64 sysroot/lib/ld-musl-aarch64.so.1 --library-path "$PWD/bundle/lib" --list "$PWD/bundle/cheip-shell" | tee bundle/loader.txt
           cd bundle
-          sha256sum cheip-shell lib/* RELEASE COMMIT Cargo.lock loader.txt DEVICE BACKENDS CHANNEL > SHA256SUMS
+          sha256sum cheip-shell cheip-web lib/* RELEASE COMMIT Cargo.lock loader.txt DEVICE BACKENDS CHANNEL > SHA256SUMS
           du -sh .
       - uses: actions/upload-artifact@v4
         with:

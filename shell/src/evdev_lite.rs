@@ -39,6 +39,10 @@ pub struct Device {
     file: File,
 }
 
+pub(crate) fn open_path(path: &std::path::Path) -> Option<Device> {
+    File::open(path).ok().map(|file| Device { file })
+}
+
 /// All /dev/input/event* devices we can open.
 pub fn enumerate() -> Vec<Device> {
     let Ok(dir) = std::fs::read_dir("/dev/input") else { return vec![] };

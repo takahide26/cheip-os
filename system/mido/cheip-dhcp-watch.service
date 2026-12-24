@@ -1,0 +1,14 @@
+[Unit]
+Description=Cheip Mido DHCP Reconnect
+DefaultDependencies=no
+Requires=mido-network.service
+After=mido-network.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mido-dhcp-watch
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=mido-probe.target

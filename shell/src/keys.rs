@@ -20,9 +20,10 @@ pub enum Key {
 
 /// This fork's Mido uses separate GPIO/PMIC keys without reliable EV_KEY repeat.
 pub(crate) fn is_mido() -> bool {
-    std::fs::read("/proc/device-tree/compatible")
+    static MIDO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MIDO.get_or_init(|| std::fs::read("/proc/device-tree/compatible")
         .map(|v| v.split(|b| *b == 0).any(|s| s == b"xiaomi,mido"))
-        .unwrap_or(false)
+        .unwrap_or(false))
 }
 
 const VOLUME_HOLD_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
@@ -56,11 +57,44 @@ pub fn touch_activity() {
     LAST_ACTIVITY.store(mono_secs(), std::sync::atomic::Ordering::Relaxed);
 }
 
+// USB mice and keyboards can appear after the shell has started.
+#[cfg(feature = "native")]
+fn watch_mido_usb_activity() {
+    std::thread::spawn(|| {
+        use std::{collections::HashMap, path::PathBuf, thread, time::Duration};
+        let mut readers = HashMap::<PathBuf, thread::JoinHandle<()>>::new();
+        loop {
+            readers.retain(|_, h| !h.is_finished());
+            if let Ok(entries) = std::fs::read_dir("/sys/class/input") {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if !name.to_string_lossy().starts_with("event") { continue; }
+                    let Ok(sys) = entry.path().canonicalize() else { continue };
+                    if !sys.components().any(|c| c.as_os_str().to_string_lossy().starts_with("usb")) { continue; }
+                    let path = PathBuf::from("/dev/input").join(name);
+                    if readers.contains_key(&path) { continue; }
+                    if let Some(mut dev) = crate::evdev_lite::open_path(&path) {
+                        readers.insert(path, thread::spawn(move || {
+                            while let Ok(events) = dev.read_events() {
+                                if events.iter().any(|e| matches!(e.kind, 1 | 2 | 3)) {
+                                    touch_activity();
+                                }
+                            }
+                        }));
+                    }
+                }
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
 #[cfg(feature = "native")]
 pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
     use crate::evdev_lite::{enumerate, EV_KEY, KEY_APPSELECT, KEY_BACK, KEY_HOME, KEY_MENU, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
     touch_activity();
     let software_repeat = is_mido();
+    if software_repeat { watch_mido_usb_activity(); }
     for mut dev in enumerate() {
         if !(dev.has_key(KEY_VOLUMEUP) || dev.has_key(KEY_VOLUMEDOWN) || dev.has_key(KEY_POWER) || dev.has_key(KEY_HOME) || dev.has_key(KEY_BACK) || dev.has_key(KEY_MENU) || dev.has_key(KEY_APPSELECT)) {
             // Touchscreen and the rest: only note that the user is there

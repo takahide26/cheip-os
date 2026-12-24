@@ -106,7 +106,7 @@ def unpack(archive, dest):
             if info.is_dir():
                 require(name == "lib/", "unexpected directory in archive")
                 continue
-            require(name in META or re.fullmatch(r"lib/[A-Za-z0-9_.+-]+", name), "unexpected archive path")
+            require(name in META or name == "cheip-web" or re.fullmatch(r"lib/[A-Za-z0-9_.+-]+", name), "unexpected archive path")
             require(name not in seen and not name.endswith("/.") and not name.endswith("/.."), "duplicate or invalid archive path")
             mode = stat.S_IFMT(info.external_attr >> 16)
             require(mode in (0, stat.S_IFREG), "non-regular archive member")
@@ -119,7 +119,7 @@ def unpack(archive, dest):
                 shutil.copyfileobj(f, out)
                 out.flush()
                 os.fsync(out.fileno())
-            path.chmod(0o755 if name == "cheip-shell" else 0o644)
+            path.chmod(0o755 if name in {"cheip-shell", "cheip-web"} else 0o644)
     require(META <= seen and any(n.startswith("lib/") for n in seen), "incomplete bundle")
     expected = {}
     for line in (dest / "SHA256SUMS").read_text().splitlines():

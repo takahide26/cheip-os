@@ -849,6 +849,10 @@ pub fn run(cmd: &str, args: &[&str]) -> bool {
 
 /// Azioni che richiedono root: passano dall'helper con regola doas
 pub fn helper(args: &[&str]) -> bool {
+    // The Mido helper has a deliberately limited command allowlist.
+    if crate::keys::is_mido() && !matches!(args, ["update"] | ["rollback"] | ["power", "reboot"]) {
+        return false;
+    }
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
     run("doas", &full)
@@ -921,6 +925,9 @@ pub fn has_windows_boot() -> bool {
 
 /// The helper's output (Android queries): None when it failed
 pub fn helper_out(args: &[&str]) -> Option<String> {
+    if crate::keys::is_mido() && !matches!(args, ["update"] | ["rollback"] | ["power", "reboot"]) {
+        return None;
+    }
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
     let o = Command::new("doas").args(&full).output().ok()?;
@@ -986,6 +993,21 @@ pub fn radio(kind: &str, on: bool) {
     match kind {
         // off the UI thread: NetworkManager can take seconds to answer
         "wifi" => {
+            if crate::keys::is_mido() {
+                use std::sync::atomic::Ordering;
+                let desired = if on { 2 } else { 1 };
+                MIDO_WIFI_INTENT.store(desired, Ordering::Release);
+                std::thread::spawn(move || {
+                    let Ok(_guard) = MIDO_WIFI_LOCK.lock() else { return };
+                    if MIDO_WIFI_INTENT.load(Ordering::Acquire) != desired { return; }
+                    let ok = Command::new("doas")
+                        .args(["-n", "/usr/libexec/cheip/mido-wifi-control", if on { "on" } else { "off" }])
+                        .status().map(|s| s.success()).unwrap_or(false);
+                    if !ok { eprintln!("mido: Wi-Fi control failed"); }
+                    let _ = MIDO_WIFI_INTENT.compare_exchange(desired, 0, Ordering::AcqRel, Ordering::Relaxed);
+                });
+                return;
+            }
             std::thread::spawn(move || {
                 run("nmcli", &["radio", "wifi", if on { "on" } else { "off" }]);
                 if on {
@@ -1197,7 +1219,18 @@ pub fn self_ticks() -> Option<u64> {
     Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
 }
 
+// Desired state while the privileged Wi-Fi command is in flight.
+static MIDO_WIFI_INTENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static MIDO_WIFI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn wifi_on() -> bool {
+    if crate::keys::is_mido() {
+        return match MIDO_WIFI_INTENT.load(std::sync::atomic::Ordering::Acquire) {
+            1 => false,
+            2 => true,
+            _ => !Path::new("/run/cheip-mido-wifi-off").exists(),
+        };
+    }
     Command::new("nmcli")
         .args(["radio", "wifi"])
         .output()

@@ -1,0 +1,38 @@
+#!/bin/sh
+BB=/usr/local/bin/mido-tools/busybox
+pid=
+last_bssid=
+had_link=0
+stop_client() {
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+    pid=
+}
+trap 'stop_client; exit 0' TERM INT
+while [ ! -f /run/mido/sshd_config ]; do sleep 1; done
+while :; do
+    status=$(wpa_cli -p /run/mido/wpa -i wlan0 status 2>/dev/null)
+    state=$(printf '%s\n' "$status" | sed -n 's/^wpa_state=//p')
+    bssid=$(printf '%s\n' "$status" | sed -n 's/^bssid=//p')
+    if [ -e /run/cheip-mido-wifi-off ] || [ "$state" != COMPLETED ]; then
+        stop_client
+        if [ "$had_link" = 1 ]; then
+            interface=wlan0 /usr/local/bin/mido-dhcp deconfig || true
+        fi
+        had_link=0
+        last_bssid=
+    else
+        [ "$bssid" = "$last_bssid" ] || stop_client
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+            stop_client
+            echo "CHEIP DHCP: acquiring or renewing lease"
+            "$BB" udhcpc -f -n -i wlan0 -t 5 -T 3 -s /usr/local/bin/mido-dhcp &
+            pid=$!
+        fi
+        had_link=1
+        last_bssid=$bssid
+    fi
+    sleep 1
+done

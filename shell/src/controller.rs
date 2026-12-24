@@ -1855,11 +1855,13 @@ fn push_hw(ui: &AppWindow) {
     // wlan0 shows up after the shell starts (firmware loads late): the Wi-Fi
     // toggle was read as off at start and the status icon stayed hidden
     // even when connected. A connected radio is an enabled radio
-    if hw.has_wifi && hw.wifi_connected && !s.get_wifi_on() {
+    let mido = crate::keys::is_mido();
+    let wifi_on = if mido { sys::wifi_on() } else { hw.wifi_connected || s.get_wifi_on() };
+    if hw.has_wifi && wifi_on != s.get_wifi_on() {
         if let Some(st) = shared() {
             if let Ok(mut st) = st.try_borrow_mut() {
                 if let Some(t) = st.toggles.iter_mut().find(|t| t.id == "wifi") {
-                    t.on = true;
+                    t.on = wifi_on;
                 }
                 push_toggles(ui, &st);
             }
