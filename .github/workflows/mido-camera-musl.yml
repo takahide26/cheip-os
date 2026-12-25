@@ -1,0 +1,66 @@
+name: Mido isolated camera candidate (ARM64 musl)
+on:
+  push:
+    branches: [mido-dev]
+    paths:
+      - '.github/workflows/mido-camera-musl.yml'
+      - 'system/mido/hardware/s5k3l8-gain-candidate.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  camera:
+    if: github.repository == 'takahide26/cheip-os' && github.ref == 'refs/heads/mido-dev'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build isolated candidate in signed Alpine ARM64 environment
+        run: |
+          set -euo pipefail
+          mkdir -p camera-output
+          docker run --rm --platform linux/arm64 --pull=always \
+            -v "$PWD/system/mido/hardware:/patch:ro" \
+            -v "$PWD/camera-output:/output" alpine:edge sh -ec '
+              [ "$(uname -m)" = aarch64 ]
+              apk add --no-cache build-base git ca-certificates coreutils tar binutils file meson ninja pkgconf linux-headers python3 py3-yaml py3-ply py3-jinja2 yaml-dev gnutls-dev openssl eudev-dev libdrm-dev mesa-dev glib-dev gstreamer-dev gst-plugins-base-dev gstreamer-tools pkgconf libevent-dev
+              git clone --depth 1 --branch v0.8.0 https://github.com/libcamera-org/libcamera.git /tmp/libcamera
+              python3 /patch/s5k3l8-gain-candidate.py /tmp/libcamera
+              cd /tmp/libcamera
+              git diff --check
+              prefix=/opt/cheip-camera-050
+              meson setup build --prefix="$prefix" --libdir=lib --libexecdir=libexec --sysconfdir=etc \
+                -Dpipelines=simple -Dipas=softisp -Dsoftisp-gpu=enabled \
+                -Dgstreamer=enabled -Dcam=enabled -Dcam-output-kms=disabled -Dcam-output-sdl2=disabled -Dcam-jpeg=disabled -Dapps-output-dng=disabled \
+                -Dtest=true -Ddocumentation=disabled -Dqcam=disabled -Dlc-compliance=disabled -Dpycamera=disabled -Dv4l2=disabled -Dtracing=disabled -Dwerror=false
+              meson compile -C build -j 2
+              meson test -C build --print-errorlogs s5k3l8_gain
+              meson install -C build --no-rebuild
+              test -s "$prefix/lib/gstreamer-1.0/libgstlibcamera.so"
+              test -s "$prefix/lib/libcamera.so.0.8"
+              test -s "$prefix/lib/libcamera/ipa/ipa_softisp.so"
+              test -s "$prefix/lib/libcamera/ipa/ipa_softisp.so.sign"
+              file "$prefix/bin/cam" | grep aarch64
+              readelf -l "$prefix/bin/cam" | grep ld-musl-aarch64
+              LD_LIBRARY_PATH="$prefix/lib" GST_PLUGIN_SYSTEM_PATH_1_0="" \
+                GST_PLUGIN_PATH_1_0="$prefix/lib/gstreamer-1.0" \
+                GST_REGISTRY=/tmp/candidate-gst-registry.bin \
+                gst-inspect-1.0 libcamerasrc > /output/gst-inspect.txt
+              grep -F "$prefix/lib/gstreamer-1.0/libgstlibcamera.so" /output/gst-inspect.txt
+              apk info -v | sort > /output/build-packages.txt
+              git rev-parse HEAD > /output/libcamera-source.txt
+              printf "%s\n" "isolation: $prefix; no system packages replaced; hardware untested" > /output/README.txt
+              tar -C /opt -czf /output/mido-camera-050-aarch64-musl.tar.gz cheip-camera-050
+              cd /output
+              sha256sum mido-camera-050-aarch64-musl.tar.gz build-packages.txt libcamera-source.txt gst-inspect.txt README.txt > SHA256SUMS
+              chmod a+r *
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mido-camera-050-aarch64-musl
+          path: camera-output/
+          if-no-files-found: error
+          retention-days: 7
+      # Never publish this hardware-test artifact as an OTA.
