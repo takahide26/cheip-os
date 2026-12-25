@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import io
 import os
+import re
 from pathlib import Path
 import stat
 import struct
@@ -139,10 +140,22 @@ def repack_cpio(raw,tree):
             if n.endswith((".ko",".ko.gz",".ko.xz",".ko.zst")):
                 oldmods.append(n[len(prefix):])
             continue
-        # Refuse an unseen hardcoded kernel release in boot scripts, rather than
-        # blindly rewriting commands or credentials.
-        if stat.S_ISREG(fields[1]) and data.startswith(b"#!"):
-            require(OLD.encode() not in data,"hardcoded release in boot script: "+n)
+        # The base diagnostic init may explicitly name the original release.
+        # Migrate only the exact kernel-release token in the two known init scripts;
+        # retain every other byte and the original cpio metadata.
+        if stat.S_ISREG(fields[1]) and data.startswith(b"#!") and OLD.encode() in data:
+            require(n in ("init","init-diagnostic"),"unexpected hardcoded release in boot script: "+n)
+            require(fields[4] == 1,"init script has hardlinks")
+            pattern = rb"(?<![A-Za-z0-9_.-])" + re.escape(OLD.encode()) + rb"(?![A-Za-z0-9_.-])"
+            patched,count = re.subn(pattern,NEW.encode(),data)
+            require(count > 0 and OLD.encode() not in patched.replace(NEW.encode(),b""),"unrecognized release reference in "+n)
+            fields = fields.copy()
+            fields[6] = len(patched)
+            magic = chunk[:6]
+            fields[12] = sum(patched) & 0xffffffff if magic == b"070702" else 0
+            h = magic + b"".join(f"{x:08x}".encode() for x in fields) + name.encode() + b"\0"
+            chunk = h + b"\0"*(align(len(h))-len(h)) + patched + b"\0"*(align(len(patched))-len(patched))
+            print("INIT RELEASE MIGRATION:",n,"references:",count)
         chunks.append(chunk)
     require(oldmods,"old boot has no modules")
     for path in oldmods:
