@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""Mido-only stock CPU profiles. No boost, voltage, charging or thermal writes."""
+import fcntl
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+STATE = Path("/etc/cheip/mido-performance")
+CPU = Path("/sys/devices/system/cpu/cpufreq")
+MODES = {"saver", "balanced", "performance"}
+STOCK_TOP = 2016000
+SAVER_TOP = 1420800
+
+def read(path):
+    return path.read_text().strip()
+
+def write(path, value):
+    path.write_text(str(value) + "\n")
+
+def plan(policy, mode):
+    freqs = [int(x) for x in read(policy / "scaling_available_frequencies").split()]
+    top = min(int(read(policy / "cpuinfo_max_freq")), STOCK_TOP)
+    if mode == "saver":
+        top = min(top, SAVER_TOP)
+    available = [v for v in freqs if v <= top]
+    if not available:
+        raise ValueError("no supported stock frequencies")
+    cap = max(available)
+    if int(read(policy / "scaling_min_freq")) > cap:
+        raise ValueError("frequency floor exceeds profile cap")
+    governor = "performance" if mode == "performance" else "schedutil"
+    if governor not in read(policy / "scaling_available_governors").split():
+        raise ValueError("governor unavailable: " + governor)
+    return governor, cap
+
+def save(mode):
+    STATE.parent.mkdir(mode=0o755, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".mido-performance-", dir=STATE.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(mode + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), 0o644)
+        os.replace(name, STATE)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def apply(mode):
+    policies = sorted(CPU.glob("policy[0-9]*"))
+    if not policies:
+        raise ValueError("CPU policies unavailable")
+    plans = [(p, *plan(p, mode), read(p / "scaling_governor"),
+              read(p / "scaling_max_freq")) for p in policies]
+    changed = []
+    try:
+        for p, governor, cap, old_gov, old_cap in plans:
+            changed.append((p, old_gov, old_cap))
+            write(p / "scaling_max_freq", cap)
+            write(p / "scaling_governor", governor)
+            if int(read(p / "scaling_max_freq")) != cap or read(p / "scaling_governor") != governor:
+                raise OSError("profile readback mismatch")
+        save(mode)
+    except Exception:
+        for p, old_gov, old_cap in reversed(changed):
+            try:
+                write(p / "scaling_governor", old_gov)
+                write(p / "scaling_max_freq", old_cap)
+            except OSError as exc:
+                print("profile restore failed:", exc, file=sys.stderr)
+        raise
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 2:
+        raise ValueError("root and a single profile required")
+    if b"xiaomi,mido" not in Path("/proc/device-tree/compatible").read_bytes().split(b"\0"):
+        raise ValueError("unsupported device")
+    mode = sys.argv[1]
+    if mode not in MODES and mode != "apply":
+        raise ValueError("unsupported profile")
+    with os.fdopen(os.open("/run/cheip-mido-performance.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if mode == "apply":
+            # Nothing is changed until an actual user selection has succeeded.
+            if not STATE.exists():
+                return
+            mode = read(STATE)
+            if mode not in MODES:
+                raise ValueError("invalid saved profile")
+        apply(mode)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print("Mido performance:", exc, file=sys.stderr)
+        sys.exit(1)

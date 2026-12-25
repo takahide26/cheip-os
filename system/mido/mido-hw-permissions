@@ -74,3 +74,8 @@ for d in /sys/class/leds/*; do
         printf 'cheip-mido: unable to grant LED access: %s\n' "$d" >&2
     fi
 done
+
+# Reapply only a previously verified stock-frequency profile at shell start.
+if [ -x /usr/libexec/cheip/mido-performance ]; then
+    /usr/libexec/cheip/mido-performance apply || printf "cheip-mido: performance profile unchanged\n" >&2
+fi

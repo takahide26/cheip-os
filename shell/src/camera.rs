@@ -262,6 +262,17 @@ mod real {
     fn source(cam: &CamInfo) -> Result<gst::Element, String> {
         let src = make("libcamerasrc")?;
         src.set_property("camera-name", &cam.id);
+        // Mido low-light trial: ask libcamera AE for a modest positive EV.
+        // This is a metering target, not a forced sensor register or RGB gain.
+        // Older GStreamer libcamera builds may not expose the control.
+        if cam.mido_s5k3l8() {
+            if let Some(spec) = src.find_property("exposure-value") {
+                if spec.value_type() == gst::glib::Type::F32 {
+                    src.set_property("exposure-value", 0.5f32);
+                    eprintln!("camera: Mido exposure compensation +0.5 EV requested");
+                }
+            }
+        }
         Ok(src)
     }
 

@@ -532,6 +532,9 @@ pub fn clock_info() -> ClockInfo {
 
 /// Battery Saver as the system has it (the helper keeps this flag)
 pub fn saver_on() -> bool {
+    if crate::keys::is_mido() {
+        return fs::read_to_string("/etc/cheip/mido-performance").map(|s| s.trim() == "saver").unwrap_or(false);
+    }
     Path::new("/var/lib/cheip/saver").exists()
 }
 

@@ -1652,6 +1652,24 @@ thread_local! {
 /// Battery Saver on or off, everywhere: quick setting, Battery page, helper
 pub fn set_saver(ui: &AppWindow, on: bool) {
     let Some(st) = shared() else { return };
+    if crate::keys::is_mido() && st.try_borrow().map(|s| s.live).unwrap_or(false) {
+        static APPLYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        if !std::path::Path::new("/usr/libexec/cheip/mido-performance").is_file() { return; }
+        if sys::saver_on() == on || APPLYING.swap(true, Ordering::AcqRel) { return; }
+        std::thread::spawn(move || {
+            let ok = sys::run("doas", &["-n", "/usr/libexec/cheip/mido-performance", if on { "saver" } else { "balanced" }]);
+            APPLYING.store(false, Ordering::Release);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_handle() {
+                    refresh_hw_now(&ui);
+                    crate::ctl_settings::refresh(&ui);
+                    if !ok { toast(&ui, "Could not change performance profile"); }
+                }
+            });
+        });
+        return;
+    }
     let Ok(mut s) = st.try_borrow_mut() else { return };
     if let Some(t) = s.toggles.iter_mut().find(|t| t.id == "eco") {
         if t.on == on {
@@ -1706,6 +1724,18 @@ fn clock_texts(ui: &AppWindow, c: &crate::system::ClockInfo) {
 /// Saver or RAM boost changed), and the cached readings follow: the next
 /// poll no longer puts the old numbers back
 pub fn refresh_hw_now(ui: &AppWindow) {
+    if crate::keys::is_mido() {
+        if let Some(st) = shared() {
+            if let Ok(mut s) = st.try_borrow_mut() {
+                if s.live {
+                    let on = sys::saver_on();
+                    if let Some(t) = s.toggles.iter_mut().find(|t| t.id == "eco") { t.on = on; }
+                    push_toggles(ui, &s);
+                    ui.global::<Sys>().set_eco_on(on);
+                }
+            }
+        }
+    }
     let c = sys::clock_info();
     if let Some(h) = HW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         h.clocks = c.clone();

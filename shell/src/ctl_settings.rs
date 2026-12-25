@@ -391,6 +391,13 @@ const OPTIONS: [(&str, &[&str]); 8] = [
 ];
 
 fn opt(st: &State, k: &str) -> String {
+    if k == "mido_performance" {
+        return match std::fs::read_to_string("/etc/cheip/mido-performance").unwrap_or_default().trim() {
+            "saver" => "Battery Saver",
+            "performance" => "Performance",
+            _ => "Balanced",
+        }.into();
+    }
     if k == "lang" {
         let cur = crate::i18n::current();
         return crate::i18n::languages().iter().find(|(c, _)| *c == cur).map(|(_, n)| n.to_string()).unwrap_or_else(|| "English".into());
@@ -415,6 +422,7 @@ fn opt(st: &State, k: &str) -> String {
 fn opt_list(ui: &AppWindow, _st: &State, k: &str) -> Vec<String> {
     use slint::Model;
     match k {
+        "mido_performance" => ["Battery Saver", "Balanced", "Performance"].into_iter().map(String::from).collect(),
         "lock_left" | "lock_right" | "powerapp" => {
             let mut v: Vec<String> = vec![if k == "powerapp" { "Off" } else { "None" }.into(), "Flashlight".into(), "Camera".into()];
             let mut apps: Vec<String> = ui.global::<Shell>().get_apps().iter()
@@ -432,6 +440,7 @@ fn opt_list(ui: &AppWindow, _st: &State, k: &str) -> Vec<String> {
 
 fn opt_title(k: &str) -> &'static str {
     match k {
+        "mido_performance" => "Performance profile",
         "lang" => "Languages",
         "lock_left" => "Left shortcut",
         "lock_right" => "Right shortcut",
@@ -446,6 +455,18 @@ fn opt_title(k: &str) -> &'static str {
 
 /// A choice from the sheet: saved and applied
 fn opt_picked(ui: &AppWindow, s: &mut State, k: &str, val: &str) {
+    if k == "mido_performance" {
+        if !s.live || !crate::keys::is_mido() || busy_now() { return; }
+        let mode = match val { "Battery Saver" => "saver", "Balanced" => "balanced", "Performance" => "performance", _ => return };
+        busy_then("opt:mido_performance", move || {
+            let ok = sys::run("doas", &["-n", "/usr/libexec/cheip/mido-performance", mode]);
+            let _ = slint::invoke_from_event_loop(|| {
+                if let Some(ui) = crate::controller::ui_handle() { crate::controller::refresh_hw_now(&ui); }
+            });
+            Some(if ok { "Performance profile applied" } else { "Could not change performance profile" }.to_string())
+        });
+        return;
+    }
     if k == "lang" {
         let Some(code) = crate::i18n::languages().iter().find(|(_, n)| *n == val).map(|(c, _)| c.to_string()) else { return };
         s.store.data.prefs.insert("lang".into(), code.clone());
@@ -797,7 +818,13 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             ];
             v.extend([
                 h("Performance"),
-                if sysg.get_eco_on() {
+                if crate::keys::is_mido() {
+                    if std::path::Path::new("/usr/libexec/cheip/mido-performance").is_file() {
+                        val("opt:mido_performance", "Performance profile", &opt(st, "mido_performance"))
+                    } else {
+                        off("Performance profile", "Requires Mido platform update")
+                    }
+                } else if sysg.get_eco_on() {
                     val("", "Battery Saver on", &format!("{}, {}", crate::system::saver_words(), crate::i18n::tr("slower graphics, until you turn it off")))
                 } else {
                     {
