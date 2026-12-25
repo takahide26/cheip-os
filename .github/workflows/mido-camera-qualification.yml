@@ -1,0 +1,32 @@
+name: Mido camera gain-model qualification
+on:
+  push:
+    branches: [mido-dev]
+    paths:
+      - '.github/workflows/mido-camera-qualification.yml'
+      - 'system/mido/hardware/s5k3l8-gain-candidate.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gain-model:
+    if: github.repository == 'takahide26/cheip-os' && github.ref == 'refs/heads/mido-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install upstream build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ meson ninja-build pkg-config libyaml-dev python3-yaml python3-ply python3-jinja2 libssl-dev openssl libudev-dev libdrm-dev
+      - name: Fetch pinned libcamera 0.8.0 and apply candidate
+        run: |
+          git clone --depth 1 --branch v0.8.0 https://github.com/libcamera-org/libcamera.git "$RUNNER_TEMP/libcamera"
+          python3 system/mido/hardware/s5k3l8-gain-candidate.py "$RUNNER_TEMP/libcamera"
+          git -C "$RUNNER_TEMP/libcamera" diff --check
+      - name: Compile actual libcamera helper and run gain conversion test
+        run: |
+          cd "$RUNNER_TEMP/libcamera"
+          meson setup build -Dpipelines=simple -Dipas=softisp -Dsoftisp-gpu=disabled -Dtest=true -Ddocumentation=disabled -Dcam=disabled -Dqcam=disabled -Dgstreamer=disabled -Dlc-compliance=disabled -Dpycamera=disabled -Dv4l2=disabled -Dtracing=disabled
+          meson test -C build --print-errorlogs s5k3l8_gain
+      # Compile/test only: Ubuntu binaries are not suitable for Mido's musl OS.
