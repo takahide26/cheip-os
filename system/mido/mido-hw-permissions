@@ -75,6 +75,27 @@ for d in /sys/class/leds/*; do
     fi
 done
 
+# Optional Mido hardware-050 torch. With the old kernel this does nothing.
+# Restrict access to the exact legacy USID 3 controller and bounded candidate.
+if [ -d /sys/firmware/devicetree/base/soc@0/spmi@200f000/pmic@3/led-controller@d300 ]; then
+    modprobe leds_qcom_pmi8950_torch 2>/dev/null || true
+    d=/sys/class/leds/white:torch
+    if [ -e "$d/brightness" ]; then
+        real=$(readlink -f "$d") || real=
+        case "$real" in
+            */0-03/*led-controller@d300/leds/white:torch)
+                parent=${real%/leds/white:torch}
+                if [ "$(cat "$parent/torch_max_microamp" 2>/dev/null || true)" = 25000 ] &&
+                   [ "$(cat "$d/max_brightness" 2>/dev/null || true)" = 2 ]; then
+                    if ! chgrp video "$d/brightness" || ! chmod g+w "$d/brightness"; then
+                        printf 'cheip-mido: torch access not granted\n' >&2
+                    fi
+                fi
+                ;;
+        esac
+    fi
+fi
+
 # Reapply only a previously verified stock-frequency profile at shell start.
 if [ -x /usr/libexec/cheip/mido-performance ]; then
     /usr/libexec/cheip/mido-performance apply || printf "cheip-mido: performance profile unchanged\n" >&2
