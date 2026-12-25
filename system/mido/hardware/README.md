@@ -12,22 +12,29 @@ for every code in the observed range. No invented black level, exposure delay,
 or colour tuning. This is a gain-model correction, not proof that brightness
 is fixed. Test preview, photo and video in steady indoor light and daylight.
 
-The CI builds the upstream pinned source on Ubuntu only and does not produce
-Mido-installable libraries. A matching Nura/Alpine musl aarch64 package build is
-required before device testing. Preserve the original package and shell.
+The Ubuntu qualification workflow compiled the helper and passed the gain-model
+unit test. The separate ARM64 musl workflow builds an isolated prefix
+`/opt/cheip-camera-050`, with its own libcamera, SoftISP IPA, signatures, and
+GStreamer plugin. Verify its artifact and dependencies on the phone before
+using it; never overwrite distro libraries or the shell. Actual exposure and
+camera quality remain unverified.
 
 ## Flashlight
 Xiaomi's [stock Mido kernel](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/mido-m-oss/arch/arm/boot/dts/qcom/msm8953-mtp.dtsi)
 uses qcom,qpnp-flash-led. The current mainline driver accepts newer 3-/4-channel
 subtypes, not a verified PMI8950 implementation. Do not simply enable the
 newer driver or write PMIC registers; a real port with fault, current, thermal
-and droop protections is needed. Notification LED is separate and stays intact.
+and droop protections is needed. Notification LED is separate and stays intact. The [stock legacy driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/mido-m-oss/drivers/leds/leds-qpnp-flash.c) explicitly supports flash peripheral subtypes 0x01/0x02, distinct from the mainline driver's 0x03/0x04/0x07.
 
 ## Charging
 Current DTS caps battery charge current at 1 A; the observed USB input limit is
 950 mA (DCP). Leave automatic input current limiting active. Do not raise
 battery limits based on the charger's advertised wattage. Verify stock Mido
 battery profile, battery condition and thermal controls before any increase.
+The [stock QRD device tree](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/mido-m-oss/arch/arm/boot/dts/qcom/msm8953-qrd.dtsi) references several different 4100 mAh battery profiles. Some explicitly specify 2 A, but not all do; this does not establish the installed battery's identity or the safe current limit for the present mainline driver. No charging-current changes in this candidate.
+
+`mido-hardware-qc.sh` collects the saved CPU profile and actual policy caps,
+LED names, three charging samples and camera controls in one read-only report.
 
 ## Release gates
 - Camera preview/photo/video brightness and auto-exposure in varied light.
