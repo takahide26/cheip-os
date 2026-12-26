@@ -3302,7 +3302,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                     "wifi" => sys::radio("wifi", t.on),
                     "dati" => sys::radio("wwan", t.on),
                     "bt" => sys::radio("bluetooth", t.on),
-                    "torcia" => sys::set_torch(t.on),
+                    "torcia" => t.on = sys::set_torch(t.on),
                     "eco" => {
                         let arg = if t.on { "on" } else { "off" };
                         std::thread::spawn(move || {
