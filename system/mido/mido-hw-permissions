@@ -87,7 +87,9 @@ if [ -d /sys/firmware/devicetree/base/soc@0/spmi@200f000/pmic@3/led-controller@d
                 parent=${real%/leds/white:torch}
                 if [ "$(cat "$parent/torch_max_microamp" 2>/dev/null || true)" = 25000 ] &&
                    [ "$(cat "$d/max_brightness" 2>/dev/null || true)" = 2 ]; then
-                    if ! chgrp video "$d/brightness" || ! chmod g+w "$d/brightness"; then
+                    # Reset to off on shell restart; grant only a successful safe reset.
+                    if ! printf '0\n' > "$d/brightness" ||
+                       ! chgrp video "$d/brightness" || ! chmod 0664 "$d/brightness"; then
                         printf 'cheip-mido: torch access not granted\n' >&2
                     fi
                 fi
