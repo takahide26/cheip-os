@@ -851,17 +851,41 @@ pub fn set_brightness(v: f32) {
 }
 
 fn torch_dir() -> Option<PathBuf> {
+    if crate::keys::is_mido() {
+        // Only the physically verified HW050 PMI8950 continuous torch.
+        let d = PathBuf::from("/sys/class/leds/white:torch");
+        let real = fs::canonicalize(&d).ok()?;
+        let name = real.to_str()?;
+        if !name.contains("/0-03/") ||
+            !name.ends_with("/200f000.spmi:pmic@3:led-controller@d300/leds/white:torch") ||
+            read_trim(d.join("device/torch_max_microamp")).as_deref() != Some("25000") ||
+            read_trim(d.join("max_brightness")).as_deref() != Some("2") {
+            return None;
+        }
+        return Some(d);
+    }
     class_dirs("leds").into_iter().find(|d| {
         let n = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
         n.contains("torch") || n.contains("flash")
     })
 }
 
-pub fn set_torch(on: bool) {
+// Returns actual Mido torch state, not optimistic UI state.
+pub fn set_torch(on: bool) -> bool {
+    let mido = crate::keys::is_mido();
     if let Some(d) = torch_dir() {
-        let max = read_trim(d.join("max_brightness")).unwrap_or_else(|| "1".into());
-        let _ = fs::write(d.join("brightness"), if on { max } else { "0".into() });
+        // Level 1 is the only level physically qualified on Mido so far.
+        let level = if mido { "1".to_string() } else {
+            read_trim(d.join("max_brightness")).unwrap_or_else(|| "1".into())
+        };
+        if let Err(e) = fs::write(d.join("brightness"), if on { level } else { "0".into() }) {
+            if mido { eprintln!("mido torch: {e}"); }
+        }
+        if mido {
+            return read_trim(d.join("brightness")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) != 0;
+        }
     }
+    if mido { false } else { on }
 }
 
 /// Esegue un comando ignorando gli errori (manca sul PC, fallisce senza permessi)
